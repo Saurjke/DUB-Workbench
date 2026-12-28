@@ -1,0 +1,342 @@
+<script setup lang="ts">
+import ScriptButton from './ScriptButton.vue';
+import OperationHelp from './OperationHelp.vue';
+import SignedDelay from './SignedDelay.vue';
+import AppSelect from './AppSelect.vue';
+import {computed,ref,shallowRef,reactive,watch,onActivated,onBeforeUnmount,onDeactivated,nextTick} from 'vue';
+import {invoke} from '@tauri-apps/api/core';
+import {listen,type UnlistenFn} from '@tauri-apps/api/event';
+import {open} from '@tauri-apps/plugin-dialog';
+import {FolderOpen,File,RefreshCw,Play,Square,Terminal,AlertCircle,X,Trash2,Info,CheckCircle2,ArrowUpDown,RotateCcw,Pencil,Plus,Clock,Wrench,Gauge,Tags,ListMusic,ArrowLeftRight,Film} from 'lucide-vue-next';
+const props=defineProps<{page:string;kind:string;settings:object;ready:boolean;expertMode?:boolean;folderList?:string}>();
+const emit=defineEmits<{busy:[boolean];operation:[string];'update:folderList':[string]}>();
+const groups:Record<string,{title:string;items:[string,string][]}>={
+ delay:{title:'Пакетная задержка',items:[['delay','Пакетная задержка'],['manual_delay','Задержка вручную'],['folders','Создать папки из списка']]},
+ delayExtra:{title:'Другие операции',items:[['edit','Вставка / вырезка'],['collect','Собрать файлы -new'],['remove_audio','Удаление аудио']]},
+ convert:{title:'Кодирование аудио',items:[['convert','Контейнеры и аудио']]},
+ fps:{title:'Изменение FPS аудио',items:[['fps','Изменить скорость']]},
+ metadata:{title:'Метаданные',items:[['tags','Encoding settings'],['clear_tags','Очистить теги'],['attachments','Удалить вложения'],['crc','Удалить CRC32']]},
+ rename:{title:'Переименование дорожек',items:[['rename','Названия аудиодорожек']]},
+ tracks:{title:'Звуковые дорожки',items:[['tracks','Порядок и параметры'],['flags','Флаги default'],['import','Добавить внешнее аудио']]},
+ encode:{title:'Кодирование видео',items:[['encode','NVIDIA NVENC']]}
+};
+const group=computed(()=>groups[props.page]!);
+const headingIcons:Record<string,typeof Wrench>={delay:Clock,delayExtra:Wrench,fps:Gauge,metadata:Tags,rename:Pencil,tracks:ListMusic,convert:ArrowLeftRight,encode:Film};
+const req=reactive({kind:'convert',root:'',recursive:false,format:'mkv',bitrate:256,quality:91,mode:'smart',ffmpeg_mode:'cbr',ffmpeg_quality:2,custom_codec:'h264_nvenc',custom_args:'',from_fps:'23.976',to_fps:'24.000',delay:1000 as number|null,timestamp:'0:00:01.000',text:'',order:'',defaults:'',languages:'',dimensions:'',audio_folder:'',audio_ext:'flac',language:'rus',video_language:'',preset:'h264_max',cq:16,gpu_decode:'none',keep_other:true});
+const opts=(items:[string,string][])=>items.map(([value,label])=>({value,label}));
+const audioFormats=opts([['mkv','MKV · remux'],['mka','MKA · только звук'],['mp4','MP4 · видео + звук'],['qaac','M4A · QAAC'],['aac','AAC · FFmpeg'],['ac3','AC3 · FFmpeg']]);
+const qaacModes=opts([['smart','Smart · 256 / 192 / 256 кбит/с'],['smart_hq','Smart HQ · 256 / 384 / 512 кбит/с'],['tvbr','True VBR'],['cvbr','Constrained VBR']]);
+const fpsValues=['23.976','24.000','25.000','29.970','30.000','50.000','59.940','60.000'].map(value=>({value,label:value+' FPS'}));
+const fpsFormats=opts([['auto','Автоматически'],['flac','FLAC · без потерь'],['wav','WAV · PCM'],['ac3','AC3 · Dolby Digital'],['eac3','E-AC3 · Dolby Digital Plus'],['dts','DTS'],['aac','AAC']]);
+const delayModes=opts([['manual','Вручную'],['folder','Из имени подпапки']]);
+const audioExtensions=['flac','wav','ac3','eac3','dts','aac','m4a','mp3','ogg','opus','thd','dtshd','mka'].map(value=>({value,label:value.toUpperCase()}));
+const videoPresets=opts([['h264_max','H.264 · Max CQ16 (P7)'],['h264_balanced','H.264 · Balanced CQ18 (P5)'],['hevc_main10','HEVC · Main10 CQ15 (P7)'],['hevc_balanced','HEVC · Main10 Balanced CQ18 (P5)']]);
+type CustomPreset={id:string;name:string;codec:string;args:string};
+function readPresets():CustomPreset[]{try{const data=JSON.parse(localStorage.getItem('dub-video-presets')||'[]');return Array.isArray(data)?data.filter(p=>p&&typeof p.id==='string'&&typeof p.name==='string'&&['h264_nvenc','hevc_nvenc'].includes(p.codec)&&typeof p.args==='string'):[];}catch{return [];}}
+const customs=ref<CustomPreset[]>(readPresets()),chosenPreset=ref('h264_max'),editing=ref(false),draft=reactive({id:'',name:'',codec:'h264_nvenc',args:'-preset p7 -tune hq -rc vbr -cq 16 -b:v 0 -multipass fullres'}),customError=ref(''),savingPreset=ref(false);
+const presetOptions=computed(()=>[...videoPresets,...customs.value.filter(p=>!videoPresets.some(v=>v.value===p.id)).map(p=>({value:p.id,label:p.name})),{value:'new',label:editing.value&&!draft.id?'Создание пресета':'+ Создать свой пресет'}]);
+const creatingPreset=computed(()=>editing.value&&!draft.id);
+const draftBaseline=ref(''),confirmPreset=ref<'leave'|'replace'|null>(null),pendingPreset=ref('');
+const ffmpegModes=computed(()=>opts([['cbr','Фиксированный битрейт (CBR)'],...(req.format==='aac'?[['vbr','VBR · качество'] as [string,string]]:[]),['smart','Smart · по числу каналов'],['smart_hq','Smart HQ · по числу каналов']]));
+const ac3Rates=[32,40,48,56,64,80,96,112,128,160,192,224,256,320,384,448,512,576,640].map(v=>({value:String(v),label:v+' кбит/с'}));
+watch(()=>req.format,()=>{if(req.format==='ac3'&&req.ffmpeg_mode==='vbr')req.ffmpeg_mode='cbr';if(req.format==='ac3'&&!ac3Rates.some(o=>o.value===String(req.bitrate)))req.bitrate=256;});
+function applyPreset(id:string){
+ editing.value=false;chosenPreset.value=id;const p=customs.value.find(x=>x.id===id);
+ if(p){req.preset='custom';req.custom_codec=p.codec;req.custom_args=p.args;}
+ else{req.preset=id;req.custom_args='';setPreset(id);}
+}
+function choosePreset(id:string){
+ if(savingPreset.value||presetTesting.value||running.value)return;
+ if(creatingPreset.value&&id==='new')return;
+ if((editing.value&&JSON.stringify(draft)!==draftBaseline.value)||commandDirty.value){
+  pendingPreset.value=id;confirmPreset.value='leave';return;
+ }
+ switchPreset(id);
+}
+function switchPreset(id:string){
+ if(id==='new'){openPreset();return;}
+ applyPreset(id);
+}
+function openPreset(existing=false){
+ const p=existing?customs.value.find(x=>x.id===chosenPreset.value):undefined;
+ Object.assign(draft,p??{id:'',name:'',codec:req.preset==='custom'?req.custom_codec:req.preset.startsWith('hevc')?'hevc_nvenc':'h264_nvenc',args:'-preset p7 -tune hq -rc vbr -cq 16 -b:v 0 -multipass fullres'});
+ draftBaseline.value=JSON.stringify(draft);customError.value='';editing.value=true;
+}
+function persistPreset(item:CustomPreset){
+ const updated=[...customs.value.filter(p=>p.id!==item.id),item];
+ localStorage.setItem('dub-video-presets',JSON.stringify(updated));customs.value=updated;
+}
+async function saveCustom(){
+ if(savingPreset.value)return;
+ if(!draft.name.trim()||!draft.args.trim()){customError.value='Укажите название и параметры пресета.';return;}
+ savingPreset.value=true;customError.value='';
+ try{
+  await invoke('encode_preview',{request:{...req,preset:'custom',custom_codec:draft.codec,custom_args:draft.args}});
+  const item={...draft,name:draft.name.trim(),id:draft.id||'custom-'+(globalThis.crypto?.randomUUID?.()??Date.now().toString(36)+'-'+Math.random().toString(36).slice(2))};
+  persistPreset(item);applyPreset(item.id);
+ }catch(e){customError.value=String(e);}finally{savingPreset.value=false;}
+}
+function deleteCustom(){
+ try{const id=chosenPreset.value,updated=customs.value.filter(p=>p.id!==id);localStorage.setItem('dub-video-presets',JSON.stringify(updated));customs.value=updated;applyPreset(videoPresets.some(p=>p.value===id)?id:'h264_max');}catch(e){customError.value=String(e);}
+}
+const gpuDecoders=['none','auto','cuda','vaapi','dxva2','qsv','d3d11va','opencl','vulkan','d3d12va'].map(value=>({value,label:value==='none'?'none (CPU)':value}));
+const meta='HEVC_NVENC / cq=15 / preset=p7 / profile=main10 / level=5 / tier=high / pix_fmt=p010le / rc=vbr / bufsize=20M / tune=hq / bf=4 / b_ref_mode=1 / nonref_p=1 / rc-lookahead=25 / spatial-aq=1 / aq-strength=6 / temporal-aq=1 / qmin=1 / qmax=99 / no-scenecut=0';
+type Row={input:string;output:string;name:string;engine:string;warning:string|null};
+type Job={input:string;status:string;message:string;done:number;total:number};
+type Log={message:string;error:boolean};
+const rows=shallowRef<Row[]>([]),selected=ref<string[]>([]),jobs=ref<Record<string,Job>>({}),logs=ref<Log[]>([]),error=ref(''),running=ref(false),scanning=ref(false),stopping=ref(false),done=ref(0),total=ref(0),signature=ref(''),logPanel=ref<HTMLElement|null>(null);
+const presetArgs=ref(''),presetPreviewError=ref(''),presetTesting=ref(false),presetResult=ref(''),presetError=ref(''),presetModal=ref(false);
+const commandDraft=ref('');
+const commandDirty=computed(()=>!!presetArgs.value&&commandDraft.value!==presetArgs.value);
+function editedRequest(){
+ const original=presetArgs.value.trim().split(/\s+/),edited=commandDraft.value.trim().split(/\s+/);
+ const i=original.indexOf('-c:v');
+ if(i<0||edited.length<i+5||edited.slice(0,i+1).join(' ')!==original.slice(0,i+1).join(' ')||edited.at(-1)!==original.at(-1)){
+  throw new Error('Вход, выход, карта потоков и параметры декодирования задаются программой. Изменяйте только кодек и его параметры.');
+ }
+ const codec=edited[i+1]!;
+ if(!['h264_nvenc','hevc_nvenc'].includes(codec))throw new Error('Выберите H.264 NVENC или HEVC NVENC.');
+ return {...req,preset:'custom',custom_codec:codec,custom_args:edited.slice(i+2,-1).join(' ')};
+}
+function resetCommand(){commandDraft.value=presetArgs.value;presetResult.value='';presetError.value='';}
+async function saveCommand(){
+ if(savingPreset.value||!commandDirty.value)return;
+ savingPreset.value=true;customError.value='';
+ try{
+  const request=editedRequest();
+  const normalized=await invoke<string>('encode_preview',{request});
+  const id=chosenPreset.value,name=presetOptions.value.find(p=>p.value===id)?.label??id;
+  persistPreset({id,name,codec:request.custom_codec,args:request.custom_args});
+  applyPreset(id);
+  // If only whitespace was changed, the underlying request might stay identical.
+  presetArgs.value=normalized;commandDraft.value=normalized;
+ }catch(e){presetError.value=String(e);presetModal.value=true;}
+ finally{savingPreset.value=false;}
+}
+function confirmPresetAction(){
+ const action=confirmPreset.value;confirmPreset.value=null;
+ if(action==='replace'){void saveCommand();return;}
+ if(action==='leave'){const id=pendingPreset.value;resetCommand();editing.value=false;switchPreset(id);}
+}
+let confirmFocus:HTMLElement|null=null;
+watch(confirmPreset,async open=>{
+ if(open){confirmFocus=document.activeElement as HTMLElement;await nextTick();document.querySelector<HTMLElement>('.preset-confirm-dialog .queue-footer button')?.focus();}
+ else{await nextTick();if(confirmFocus?.isConnected)confirmFocus.focus();confirmFocus=null;}
+});
+function confirmKey(e:KeyboardEvent){
+ if(e.key==='Escape'){e.preventDefault();confirmPreset.value=null;}
+ if(e.key==='Tab'){const buttons=[...document.querySelectorAll<HTMLElement>('.preset-confirm-dialog button')];if(e.shiftKey&&document.activeElement===buttons[0]){e.preventDefault();buttons.at(-1)?.focus();}else if(!e.shiftKey&&document.activeElement===buttons.at(-1)){e.preventDefault();buttons[0]?.focus();}}
+}
+function cancelDraft(){if(JSON.stringify(draft)!==draftBaseline.value){pendingPreset.value=chosenPreset.value;confirmPreset.value='leave';}else editing.value=false;}
+function commandChanged(){presetResult.value='';presetError.value='';}
+let previewRevision=0;
+watch(()=>[req.kind,req.preset,req.cq,req.gpu_decode,req.format,req.custom_codec,req.custom_args] as const,async()=>{
+ if(req.kind!=='encode')return;
+ const token=++previewRevision;presetResult.value='';presetError.value='';presetModal.value=false;presetArgs.value='';commandDraft.value='';presetPreviewError.value='';
+ try{const result=await invoke<string>('encode_preview',{request:JSON.parse(JSON.stringify(req))});if(token===previewRevision){presetArgs.value=result;commandDraft.value=result;}}
+ catch(e){if(token===previewRevision)presetPreviewError.value=String(e);}
+},{immediate:true});
+async function testPreset(){
+ if(presetTesting.value||running.value)return;
+ const token=previewRevision;presetTesting.value=true;presetError.value='';presetResult.value='';emit('busy',true);
+ try{
+  const source=rows.value.find(r=>selected.value.includes(r.input))?.input??rows.value[0]?.input??null;
+  const result=await invoke<string>('test_encode',{request:commandDirty.value?editedRequest():JSON.parse(JSON.stringify(req)),settings:props.settings,source});
+  if(token===previewRevision)presetResult.value=result;
+ }catch(e){if(token===previewRevision){presetError.value=String(e);presetModal.value=true;}}
+ finally{presetTesting.value=false;emit('busy',false);}
+}
+let presetFocus:HTMLElement|null=null;
+watch(presetModal,async opened=>{
+ if(opened){presetFocus=document.activeElement as HTMLElement;await nextTick();document.querySelector<HTMLElement>('.preset-error-dialog button')?.focus();}
+ else {await nextTick();if(presetFocus?.isConnected)presetFocus.focus();presetFocus=null;}
+});
+function presetModalKey(e:KeyboardEvent){if(e.key==='Escape'){e.preventDefault();presetModal.value=false;}if(e.key==='Tab'){const buttons=[...document.querySelectorAll<HTMLElement>('.preset-error-dialog button')];if(e.shiftKey&&document.activeElement===buttons[0]){e.preventDefault();buttons.at(-1)?.focus();}else if(!e.shiftKey&&document.activeElement===buttons.at(-1)){e.preventDefault();buttons[0]?.focus();}}}
+onDeactivated(()=>{presetModal.value=false;confirmPreset.value=null;});
+watch(()=>req.root,()=>{presetResult.value='';presetError.value='';presetModal.value=false;});
+const valid=computed(()=>signature.value===requestSnapshot());
+const selectable=computed(()=>rows.value.filter(r=>!r.warning&&jobs.value[r.input]?.status!=='done'));
+const all=computed(()=>selectable.value.length>0&&selectable.value.every(r=>selected.value.includes(r.input)));
+const status:Record<string,string>={running:'Обработка',done:'Готово',failed:'Ошибка',cancelled:'Отменено'};
+const help:Record<string,string>={
+ manual_delay:'Одна задержка для всех выбранных файлов. Результат -new рядом с оригиналом.',
+ edit:'eac3to: положительное значение вставляет / зацикливает аудио, отрицательное вырезает фрагмент в указанной позиции. HD-аудио → FLAC.',
+ collect:'Перемещает существующие аудиофайлы -new из вложенных папок в выбранную корневую папку. Исходник удаляется только после успешного сохранения копии.',
+ folders:'По одной задержке или строке «номер задержка». Одинаковые значения объединяются.',
+ convert:'MKV/MKA — без перекодирования. MP4 — копирование видео и аудио; субтитры и вложения не переносятся. AAC/AC3/QAAC — первая аудиодорожка.',
+ fps:'eac3to меняет длительность дорожки с исходного FPS на целевой. Можно выбрать любое значение; поддержка конкретной частоты зависит от eac3to. FLAC — без потерь после обработки.',
+ tags:'Добавляет тег Encoding settings к первой видеодорожке. Укажите фактические настройки исходного видео.',
+ clear_tags:'Удаляет глобальные теги, теги дорожек и статистику дорожек при remux.',
+ attachments:'Удаляет вложения Matroska (например, шрифты). Остальные дорожки сохраняются.',
+ crc:'FFmpeg remux без CRC32: видеопотоки и звук копируются.',
+ rename:'Номер аудиодорожки (начиная с 1) = новое имя. Можно задать одну или несколько строк.',
+ flags:'Номер среди всех дорожек (начиная с 1) = 0 или 1. Изменяются только указанные флаги.',
+ tracks:'ID дорожек mkvmerge (начиная с 0). Неуказанные дорожки сохраняются. Список ID можно посмотреть в MKVToolNix.',
+ import:'Для каждого видео ищется аудио с совпадающим именем в указанной папке. Добавленное аудио получает default; у исходных аудиодорожек снимается default.',
+ remove_audio:'FFmpeg удаляет все аудиодорожки без перекодирования видео. Файлы без звука пропускаются, оригиналы и существующие результаты сохраняются.',
+ encode:'Видео перекодируется на NVIDIA GPU. В MKV звук, субтитры и остальные потоки копируются; MP4 сохраняет видео и звук. CQ не означает математически идентичное изображение; HEVC Main10 не гарантирует сохранение Dolby Vision / HDR metadata.'
+};
+const instructions:Record<string,string[]>={
+ manual_delay:['Выберите аудиофайл или папку (при необходимости включите вложенные папки).','Выберите «Добавить» (+) или «Убрать» (−) и укажите величину в миллисекундах.','Очередь обновится автоматически. Удалите лишние задания или снимите отметки, затем запустите.'],
+ edit:['Выберите аудиофайлы; для режима «Из имени подпапки» укажите родительский каталог.','Выберите «Вставить» (+) или «Вырезать» (−), либо задержку из имени подпапки; задайте позицию H:MM:SS.mmm.','Проверьте автоматически сформированную очередь, затем запустите обработку.'],
+ collect:['Выберите корневую папку, где должны быть собраны результаты.','Проверьте автоматически сформированный список перемещаемых файлов.','Отметьте нужные файлы и запустите; проверьте журнал.'],
+ folders:['Выберите папку, в которой нужно создать подпапки.','Введите задержки по строкам или загрузите TXT, например +120, -157, 0.','Проверьте имена в очереди и нажмите «Запустить».'],
+ convert:['Выберите исходный файл или папку.','Укажите формат; для AAC, AC3 и QAAC настройте доступные параметры качества.','Проверьте выходные пути в очереди и запустите выбранные задания.'],
+ fps:['Выберите исходный аудиофайл или папку.','Укажите исходный и целевой FPS (например 23.976 → 24.000), затем формат результата.','Проверьте очередь и запустите отмеченные файлы.'],
+ tags:['Выберите MKV или папку с файлами.','Введите фактические параметры кодирования в поле Encoding settings.','Проверьте выходные пути в очереди и запустите.'],
+ clear_tags:['Выберите MKV или папку с файлами.','Проверьте очередь и убедитесь, что выбранные файлы действительно нужно очистить.','Отметьте задания, нажмите «Запустить» и проверьте выходные копии.'],
+ attachments:['Выберите MKV или папку; учтите, что могут удалиться шрифты субтитров.','Проверьте очередь, отметьте файлы для обработки.','Запустите и проверьте выходные копии.'],
+ crc:['Выберите MKV или папку.','Проверьте имена файлов результата в очереди.','Запустите обработку без перекодирования потоков.'],
+ rename:['Выберите MKV или папку.','Введите строки «номер=имя» (например 1=Original) или выберите пресет.','При необходимости откройте «Дорожки» в очереди, затем запустите.'],
+ flags:['Выберите MKV или папку.','Укажите строки «номер=0» или «номер=1»; нумерация всех дорожек начинается с 1.','В очереди проверьте дорожки и запустите выбранные задания.'],
+ tracks:['Выберите MKV или папку.','Задайте порядок через запятую и нужные поля в виде ID=значение либо выберите пресет.','В очереди откройте «Дорожки» для проверки ID, затем запустите обработку.'],
+ import:['Выберите видеоролик или папку с видео.','Укажите папку аудио, расширение и язык; имена без расширения должны совпадать.','Проверьте соответствия в очереди и запустите.'],
+ remove_audio:['Выберите видео или папку (при необходимости с подпапками).','Выберите контейнер результата и режим сохранения остальных потоков.','Проверьте очередь и запустите. Результат: _no_audio; FFprobe проверяет наличие звука.'],
+ encode:['Выберите видеоролик или папку.','Выберите H.264 или HEVC NVENC, пресет и CQ; меньший CQ обычно означает выше качество и больше размер.','Проверьте список в очереди и запустите; нужна совместимая NVIDIA GPU.']
+};
+function initialize(kind:string){req.kind=kind;req.mode=kind==='edit'?'manual':'smart';if(kind==="remove_audio"){req.format="source";req.keep_other=false;}else if(kind==="fps")req.format="auto";else if(kind==="convert"||kind==="encode")req.format="mkv";req.text=kind==='tags'?meta:kind==='folders'?(props.folderList??''):'';req.defaults=kind==='flags'?'12=0\n2=1':'';}
+initialize(props.kind);if(props.kind==='encode'&&customs.value.some(p=>p.id==='h264_max'))applyPreset('h264_max');
+watch(()=>props.folderList,value=>{if(req.kind==='folders'&&req.text!==(value??''))req.text=value??'';},{flush:'sync'});
+watch(()=>req.text,value=>{if(req.kind==='folders'&&value!==props.folderList)emit('update:folderList',value);},{flush:'sync'});
+const defaults=computed(()=>props.settings as {qaac_quality?:number;ffmpeg_bitrate?:number;ffmpeg_aac_quality?:number});
+watch(()=>[defaults.value.qaac_quality??91,defaults.value.ffmpeg_bitrate??256,defaults.value.ffmpeg_aac_quality??2] as const,(values,previous)=>{if(req.kind!=='convert')return;if(!previous||req.quality===previous[0])req.quality=values[0];if(!previous||req.bitrate===previous[1])req.bitrate=values[1];if(!previous||req.ffmpeg_quality===previous[2])req.ffmpeg_quality=values[2];},{immediate:true});
+function setPreset(preset:string){req.cq=preset==='hevc_main10'?15:preset.endsWith('balanced')?18:16;}
+function renamePreset(v:string){
+  if(v==='single')req.text='1=MVO, R5';
+  else if(v==='pair')req.text='5=AVO | Гаврилов А. | DTS-HD MA | 5.1 | 1909 kbps\n6=AVO | Немахов Ю. | DTS-HD MA | 5.1 | 1909 kbps';
+  else req.text='1=DUB | Blu-ray\n2=DUB | Видеосервис/Нева-1\n3=MVO | Superbit\n4=MVO | Киномания\n5=MVO | Jaskier\n6=MVO | СТС\n7=MVO | ОРТ\n8=DVO | НТВ+\n9=AVO | А.Гаврилов\n10=AVO | Ю.Живов\n11=AVO | В.Завгородний\n12=AVO | В.Назаров\n13=AVO | И.Дольский\n14=AVO | Н.Антонов\n15=AVO | М.Латышев\n18=Original | Blu-ray';
+}
+function trackPreset(v:string){req.order=v==='v6'?'0,7,2,8,1,5,3,4,6,9,10,11,12,13,14,15':v==='only'?'0,1,3,4,2,5,6':'0,1,2,3,4,5,6,7';req.defaults=v==='v6'?'8=0\n2=1':v==='only'?'':'1=0\n3=1';req.text=v==='v6'?'7=Original':v==='only'?'':'2=Original (FLAC 5.1)';req.languages=v==='v6'||v==='only'?'':'0=jpn\n1=jpn\n2=jpn\n3=rus\n4=rus\n5=rus\n6=rus\n7=rus';req.dimensions=v==='v6'||v==='only'?'':'0=1920x1080';}
+// Each mounted operation owns its source, exclusions, settings and queue.
+const excluded=new Set<string>(), unchecked=new Set<string>();
+let revision=0,timer:ReturnType<typeof setTimeout>|undefined;
+function clearQueue(){
+ revision++;clearTimeout(timer);scanning.value=false;
+ rows.value=[];selected.value=[];jobs.value={};logs.value=[];signature.value='';
+ done.value=total.value=0;error.value='';inspected.value=[];inspectName.value='';
+ excluded.clear();unchecked.clear();req.root='';
+}
+function setSource(path:string){
+ if(running.value||presetTesting.value)return;
+ if(req.root===path){clearQueue();req.root=path;}
+ else req.root=path;
+}
+defineExpose({setSource});
+async function choose(key:'root'|'audio_folder',directory=true){try{const p=await open({directory,multiple:false});if(typeof p==='string'){if(key==='root')setSource(p);else req[key]=p;}}catch(e){error.value=String(e);}}
+function requestSnapshot(){return JSON.stringify({...req,root:req.root.trim(),delay:req.kind==='edit'&&req.mode==='folder'?0:req.delay});}
+function scheduleScan(sourceChanged:boolean){
+ const token=++revision;clearTimeout(timer);
+ if(sourceChanged){excluded.clear();unchecked.clear();logs.value=[];inspected.value=[];inspectName.value='';}
+ error.value='';rows.value=[];selected.value=[];jobs.value={};signature.value='';done.value=total.value=0;
+ scanning.value=!!req.root.trim();
+ if(!scanning.value)return;
+ if(['manual_delay','edit'].includes(req.kind)&&!(req.kind==='edit'&&req.mode==='folder')&&(req.delay===null||!Number.isInteger(req.delay)||Math.abs(req.delay)>3600000)){
+  scanning.value=false;error.value='Укажите целое число от 0 до 3600000 мс.';return;
+ }
+ const snapshot=requestSnapshot();
+ timer=setTimeout(async()=>{
+  try{
+   const result=await invoke<Row[]>('scan_tool',{request:JSON.parse(snapshot)});
+   if(token!==revision)return;
+   rows.value=result.filter(r=>!excluded.has(r.input));
+   signature.value=snapshot;
+   selected.value=rows.value.filter(r=>!r.warning&&!unchecked.has(r.input)).map(r=>r.input);
+  }catch(e){if(token===revision)error.value=String(e);}
+  finally{if(token===revision)scanning.value=false;}
+ },250);
+}
+let previousRoot=req.root;
+watch(()=>JSON.stringify(req),()=>{
+ const changed=previousRoot!==req.root;
+ previousRoot=req.root;scheduleScan(changed);
+},{flush:'sync'});
+function toggle(id:string){
+ if(selected.value.includes(id)){unchecked.add(id);selected.value=selected.value.filter(i=>i!==id);}
+ else{unchecked.delete(id);selected.value=[...selected.value,id];}
+}
+function toggleAll(){const ids=selectable.value.map(r=>r.input);if(all.value){ids.forEach(id=>unchecked.add(id));selected.value=[];}else{ids.forEach(id=>unchecked.delete(id));selected.value=ids;}}
+function removeRow(id:string){
+ if(running.value||scanning.value)return;
+ excluded.add(id);unchecked.delete(id);rows.value=rows.value.filter(r=>r.input!==id);selected.value=selected.value.filter(i=>i!==id);delete jobs.value[id];
+ if(inspectName.value===id){inspected.value=[];inspectName.value='';}
+ if(!rows.value.length)clearQueue();
+}
+async function start(){if(!valid.value||running.value||presetTesting.value||editing.value||commandDirty.value||scanning.value||!selected.value.length)return;running.value=true;emit('busy',true);error.value='';jobs.value={};logs.value=[];done.value=0;total.value=selected.value.length;try{await connect();await invoke('run_tool',{request:JSON.parse(signature.value),selected:[...selected.value],settings:props.settings});selected.value=selected.value.filter(i=>jobs.value[i]?.status!=='done');}catch(e){error.value=String(e);}finally{running.value=false;stopping.value=false;emit('busy',false)}}
+async function stop(){stopping.value=true;try{await invoke('cancel_tasks')}catch(e){error.value=String(e);stopping.value=false}}
+type TrackInfo={id:number;kind:string;codec:string;name:string;language:string;default:boolean};
+const inspected=ref<TrackInfo[]>([]), inspectName=ref(''),inspecting=ref('');
+async function inspect(path:string){if(inspecting.value)return;inspecting.value=path;const token=revision;try{const result=await invoke<TrackInfo[]>('inspect_tracks',{path,settings:props.settings});if(token===revision&&rows.value.some(r=>r.input===path)){inspected.value=result;inspectName.value=path;}}catch(e){if(token===revision)error.value=String(e);}finally{inspecting.value='';}}
+async function importTxt(){try{const p=await open({multiple:false,filters:[{name:'TXT',extensions:['txt']}]});if(typeof p==='string')req.text=await invoke<string>('read_delay_file',{path:p});}catch(e){error.value=String(e);}}
+watch(()=>req.kind,()=>{inspected.value=[];inspectName.value='';});
+const unlisten:UnlistenFn[]=[];let subscriptionGeneration=0,subscription:Promise<void>|null=null;
+function disconnect(){subscriptionGeneration++;unlisten.splice(0).forEach(f=>f());subscription=null;}
+function connect(){
+ if(subscription)return subscription;
+ const token=++subscriptionGeneration;
+ const retain=(fn:UnlistenFn)=>{if(token===subscriptionGeneration)unlisten.push(fn);else fn();};
+ subscription=(async()=>{retain(await listen<Job>('tool-job',e=>{if(!running.value)return;jobs.value[e.payload.input]=e.payload;done.value=e.payload.done;total.value=e.payload.total;}));if(token!==subscriptionGeneration)return;retain(await listen<Log>('tool-log',e=>{if(!running.value)return;logs.value.push(e.payload);if(logs.value.length>2000)logs.value.shift();if(logPanel.value)nextTick(()=>{if(logPanel.value)logPanel.value.scrollTop=logPanel.value.scrollHeight});}));})();
+ return subscription;
+}
+onActivated(()=>{void connect().catch(e=>{disconnect();error.value=String(e);});});
+onDeactivated(disconnect);
+onBeforeUnmount(()=>{revision++;clearTimeout(timer);disconnect();});
+</script>
+<template>
+ <div class="heading with-action"><div><h1 class="heading-icon tool-heading"><component :is="headingIcons[page]" :size="26"/> {{group.title}}</h1></div><ScriptButton :kind="req.kind" :disabled="running||presetTesting"/></div>
+ <div v-if="group.items.length>1" class="tool-tabs"><button v-for="[key,label] in group.items" :key="key" :class="req.kind===key?'primary':'secondary'"  :disabled="running||presetTesting" @click="emit('operation',key)">{{label}}</button></div>
+ <div v-if="error" class="alert error"><AlertCircle :size="18"/><span>{{error}}</span><button class="ghost" @click="error=''">Закрыть</button></div>
+ <section class="panel source">
+  <div class="field"><label>Источник</label><div class="source-row"><input v-model="req.root" aria-label="Источник" :disabled="running||presetTesting" placeholder="Абсолютный путь к папке или файлу"/><button class="secondary" :disabled="running||presetTesting" @click="choose('root')"><FolderOpen :size="17"/> Папка</button><button v-if="!['folders','collect'].includes(req.kind)&&!(req.kind==='edit'&&req.mode==='folder')" class="secondary" :disabled="running||presetTesting" @click="choose('root',false)"><File :size="17"/> Файл</button><button v-if="req.kind==='folders'" class="secondary" :disabled="running||presetTesting" @click="importTxt"><File :size="17"/> Файл</button><button class="secondary icon-button" :disabled="running||presetTesting||!req.root" data-tooltip="Очистить источник" aria-label="Очистить источник" @click="clearQueue"><X :size="18"/></button></div></div>
+  <label v-if="!['folders','collect'].includes(req.kind)" class="option"><input type="checkbox" v-model="req.recursive" :disabled="running||presetTesting"/> Обрабатывать вложенные папки</label>
+ </section>
+ <section v-if="!['collect','clear_tags','attachments','crc'].includes(req.kind)" class="panel source tool-options"><fieldset :disabled="running||presetTesting">
+  <template v-if="req.kind==='convert'"><AppSelect class="full-field" label="Формат результата" v-model="req.format" :options="audioFormats" :disabled="running||presetTesting"/>
+   <AppSelect v-if="req.format==='qaac'" label="Режим QAAC" v-model="req.mode" :options="qaacModes" :disabled="running||presetTesting"/>
+   <label v-if="req.format==='qaac'&&req.mode==='tvbr'">TVBR (0–127)<input type="number" min="0" max="127" placeholder="91" v-model.number="req.quality"/></label>
+   <AppSelect v-if="['aac','ac3'].includes(req.format)" label="Режим FFmpeg" v-model="req.ffmpeg_mode" :options="ffmpegModes"/>
+   <label v-if="req.format==='aac'&&req.ffmpeg_mode==='vbr'">Качество AAC (1–5)<input type="number" min="1" max="5" step="1" placeholder="2" v-model.number="req.ffmpeg_quality"/></label>
+   <AppSelect v-if="req.format==='ac3'&&req.ffmpeg_mode==='cbr'" label="Битрейт, кбит/с" :model-value="String(req.bitrate)" :options="ac3Rates" @update:model-value="req.bitrate=Number($event)"/>
+   <label v-if="(req.format==='aac'&&req.ffmpeg_mode==='cbr')||(req.format==='qaac'&&req.mode==='cvbr')">Битрейт, кбит/с<input type="number" min="32" :max="req.format==='qaac'?768:1024" placeholder="256" v-model.number="req.bitrate"/></label>
+   <small v-if="['aac','ac3'].includes(req.format)&&req.ffmpeg_mode.startsWith('smart')" class="full-field">Битрейт подбирается по числу каналов первой аудиодорожки через FFprobe. {{req.format==='ac3'?'AC3 поддерживает не более 6 каналов.':'AAC: Smart 128 / 256 / 384, HQ 192 / 384 / 512 кбит/с.'}}</small>
+  </template>
+  <template v-if="req.kind==='fps'">
+   <div class="full-field fps-row"><AppSelect label="Формат результата" v-model="req.format" :options="fpsFormats" :disabled="running||presetTesting"/>
+   <AppSelect label="Исходный FPS" v-model="req.from_fps" :options="fpsValues" :disabled="running||presetTesting" editable/>
+   <AppSelect label="Целевой FPS" v-model="req.to_fps" :options="fpsValues" :disabled="running||presetTesting" editable/>
+   <button class="secondary icon-button" aria-label="Поменять FPS местами" data-tooltip="Поменять исходный и целевой FPS местами" @click="[req.from_fps,req.to_fps]=[req.to_fps,req.from_fps]"><ArrowUpDown :size="18"/></button></div>
+   <small class="full-field">Автоматически: WAV/W64, FLAC, AC3 и DTS сохраняют подходящий формат;<br/>AAC, E-AC3 и HD-аудио преобразуются в FLAC. FPS можно выбрать из списка или ввести вручную.<br/>Входные форматы: WAV, W64, FLAC, AC3, E-AC3, DTS, AAC, THD / TrueHD, DTS-HD.<br/>Поддержка выходного формата зависит от версии eac3to.</small>
+  </template>
+  <SignedDelay v-if="req.kind==='manual_delay'" class="full-field" v-model="req.delay"/>
+  <template v-if="req.kind==='edit'">
+   <div class="full-field edit-options-row" :class="{'folder-mode':req.mode==='folder'}">
+    <SignedDelay v-if="req.mode!=='folder'" v-model="req.delay" edit/>
+    <AppSelect label="Источник задержки" v-model="req.mode" :options="delayModes" :disabled="running||presetTesting"/>
+    <label>Позиция (H:MM:SS.mmm)<input v-model="req.timestamp" placeholder="0:00:01.000"/></label>
+   </div>
+  </template>
+  <div v-if="req.kind==='rename'" class="tool-tabs full-field"><button class="secondary" @click="renamePreset('single')">Одна дорожка</button><button class="secondary" @click="renamePreset('pair')">Дорожки 5 и 6</button><button class="secondary" @click="renamePreset('multi')">Набор 18 дорожек</button></div><label v-if="['tags','rename','folders'].includes(req.kind)" class="full-field">{{req.kind==='tags'?'Encoding settings':req.kind==='rename'?'Номер = имя':'Список задержек'}}<textarea rows="5" v-model="req.text" :placeholder="req.kind==='folders'?'+120\n-157\n0':req.kind==='tags'?'Параметры кодирования':'1=MVO, R5'"/></label>
+  <label v-if="req.kind==='flags'"  class="full-field">Номер = флаг (0 / 1)<textarea rows="4" v-model="req.defaults" placeholder="1=0, 2=1 (по строкам)"/></label>
+  <template v-if="req.kind==='tracks'"><div class="tool-tabs full-field"><button class="secondary" @click="trackPreset('v2')">Пресет v2–v5</button><button class="secondary" @click="trackPreset('v6')">Пресет v6</button><button class="secondary" @click="trackPreset('only')">Только порядок</button><span class="spacer"/><button class="secondary" :disabled="![req.order,req.text,req.defaults,req.languages,req.dimensions].some(v=>v.length>0)" @click="Object.assign(req,{order:'',text:'',defaults:'',languages:'',dimensions:''})"><RotateCcw :size="16"/> Сбросить</button></div><label class="full-field">Порядок ID (через запятую)<input v-model="req.order" placeholder="0,1,3,4,2,5,6"/></label><label>Названия (ID=имя)<textarea rows="4" v-model="req.text" placeholder="1=Название дорожки"/></label><label>Флаги (ID=0/1)<textarea rows="4" v-model="req.defaults" placeholder="1=0, 2=1 (по строкам)"/></label><label>Языки (ID=rus/jpn)<textarea rows="4" v-model="req.languages" placeholder="0=jpn"/></label><label>Размер отображения (ID=1920x1080)<textarea rows="4" v-model="req.dimensions" placeholder="0=1920x1080"/></label></template>
+  <template v-if="req.kind==='import'"><label class="full-field">Папка внешнего аудио<div class="source-row"><input v-model="req.audio_folder" placeholder="Путь к папке с аудио"/><button class="secondary" @click="choose('audio_folder')"><FolderOpen :size="17"/> Папка</button></div></label><div class="full-field import-options"><AppSelect label="Расширение" v-model="req.audio_ext" :options="audioExtensions" :disabled="running||presetTesting"/><label>Язык добавленного аудио<input v-model="req.language" placeholder="Например, rus"/></label><label>Язык видео (необязательно)<input v-model="req.video_language" placeholder="Например, jpn"/></label></div></template>
+  <template v-if="req.kind==='encode'">
+   <div class="full-field encode-options-row">
+    <AppSelect label="Пресет" :model-value="creatingPreset?'new':chosenPreset" :options="presetOptions" :disabled="running||presetTesting||savingPreset" @update:model-value="choosePreset"/>
+    <label v-if="req.preset!=='custom'&&!creatingPreset">CQ (1–51)<input type="number" min="1" max="51" placeholder="16" v-model.number="req.cq" :disabled="editing||commandDirty"/></label>
+    <div v-else-if="!creatingPreset" class="custom-preset-actions"><button class="secondary" :disabled="editing||commandDirty" @click="openPreset(true)"><Pencil :size="16"/> Изменить</button><button class="secondary" :disabled="editing||commandDirty" @click="deleteCustom"><Trash2 :size="16"/> {{videoPresets.some(p=>p.value===chosenPreset)?'Сбросить':'Удалить'}}</button></div>
+    <AppSelect label="GPU Decode" v-model="req.gpu_decode" :options="gpuDecoders" :disabled="running||presetTesting||commandDirty"/>
+    <AppSelect label="Формат результата" v-model="req.format" :options="opts([['mkv','MKV'],['mp4','MP4']])" :disabled="running||presetTesting||commandDirty"/>
+   </div>
+<div v-if="editing" class="full-field custom-preset-editor"><label>Название пресета<input v-model="draft.name" placeholder="Например, HEVC HQ 10-bit"/></label><AppSelect label="Кодек" v-model="draft.codec" :options="opts([['h264_nvenc','H.264 NVENC'],['hevc_nvenc','HEVC NVENC']])"/><label class="full-field">Параметры кодирования<textarea rows="4" v-model="draft.args" placeholder="-preset p7 -rc vbr -cq 16"/></label><small class="full-field">Только параметры видеокодека. Вход, выход, карта потоков и защита исходников задаются программой.</small><div class="full-field custom-preset-actions"><button class="primary" :disabled="savingPreset" @click="saveCustom">{{savingPreset?'Проверка…':'Сохранить пресет'}}</button><button class="secondary" :disabled="savingPreset" @click="cancelDraft">Отмена</button><span v-if="customError" class="preset-error" role="alert">{{customError}}</span></div></div>
+       <div v-if="!editing" class="full-field preset-command"><label class="field-label" for="encode-command">Параметры FFmpeg</label><textarea id="encode-command" rows="3" v-model="commandDraft" :disabled="!presetArgs||presetTesting||savingPreset" :placeholder="presetPreviewError||'Подготовка параметров…'" @input="commandChanged"/><small>{{req.format==='mp4'?'MP4: видео кодируется, аудио копируется; субтитры и вложения не переносятся.':'MKV: остальные типы потоков копируются.'}} Вход, выход и карта потоков защищены.</small></div>
+    <div v-if="!editing" class="full-field preset-test-row"><button type="button" class="secondary" :disabled="presetTesting||running||scanning||savingPreset||!presetArgs" @click="testPreset"><RefreshCw :size="17" :class="{spinning:presetTesting}"/> {{presetTesting?'Тестирование…':'Тестирование пресета'}}</button><span v-if="presetResult" class="preset-success" role="status"><CheckCircle2 :size="17"/> {{presetResult}}</span><button v-if="presetError" class="ghost preset-error" @click="presetModal=true"><Info :size="17"/> Ошибка</button><span class="spacer"/><template v-if="commandDirty"><button class="secondary" @click="resetCommand" :disabled="presetTesting||savingPreset">Сбросить изменения</button><button class="primary" :disabled="presetTesting||savingPreset" @click="confirmPreset='replace'">Сохранить в пресете</button></template></div>
+  </template>
+  <AppSelect v-if="req.kind==='remove_audio'" class="full-field" label="Контейнер результата" v-model="req.format" :options="opts([['source','Как у источника'],['mkv','MKV']])" :disabled="running||presetTesting"/><label v-if="req.kind==='remove_audio'" class="option full-field"><input type="checkbox" v-model="req.keep_other"/> Сохранить субтитры и остальные потоки</label>
+  <small v-if="['rename','flags','tags','tracks'].includes(req.kind)" class="full-field">Безопасный режим: создаётся новая копия, исходный файл не изменяется.</small>
+  </fieldset>
+ </section>
+ <section class="panel queue generic-queue"><div class="section-head"><h2>Очередь обработки</h2><span class="spacer"/><span class="muted">{{rows.length}} файлов / {{selected.length}} выбрано</span><button class="secondary compact-button" :disabled="running||presetTesting||(!req.root&&!rows.length)" @click="clearQueue"><Trash2 :size="15"/> Очистить</button></div><div class="table-wrap"><table><thead><tr><th class="check"><input type="checkbox" :checked="all" :disabled="running||presetTesting||!valid||!selectable.length" @change="toggleAll" aria-label="Выбрать все"/></th><th>Источник / результат</th><th>Движок</th><th>Статус</th><th class="action-col"><span class="sr-only">Удалить из очереди</span></th></tr></thead><tbody><tr v-for="r in rows" :key="r.input"><td class="check"><input type="checkbox" :checked="selected.includes(r.input)" :aria-label="'Выбрать '+r.name" :disabled="running||presetTesting||!valid||!!r.warning||jobs[r.input]?.status==='done'" @change="toggle(r.input)"/></td><td class="filename" :data-tooltip="r.input+' → '+r.output"><strong>{{r.name}}</strong><small>{{r.output}}</small><button v-if="['tracks','flags','rename','import'].includes(req.kind)" class="ghost" :disabled="running||!!inspecting" @click="inspect(r.input)"><RefreshCw v-if="inspecting===r.input" class="spinning" :size="13"/> {{inspecting===r.input?'Читаем…':'Дорожки'}}</button></td><td>{{r.engine}}</td><td><span class="status" :class="jobs[r.input]?.status||(r.warning?'failed':'pending')" :data-tooltip="jobs[r.input]?.message||r.warning||''">{{jobs[r.input]?status[jobs[r.input]!.status]:r.warning||'Готов к запуску'}}</span></td><td class="action-col"><button class="ghost remove-row" :disabled="running||presetTesting||scanning" :aria-label="'Удалить из очереди '+r.name" data-tooltip="Удалить из очереди" @click="removeRow(r.input)"><X :size="17"/></button></td></tr></tbody></table><div v-if="!rows.length" class="empty"><RefreshCw v-if="scanning" class="spinning" :size="32"/><FolderOpen v-else :size="32"/><strong>{{scanning?'Обновление очереди…':req.root?'Нет подходящих файлов':'Нет файлов в очереди'}}</strong><span v-if="!scanning">Выберите или перетащите источник, настройте операцию.</span></div></div><div class="queue-footer"><span>{{selected.length}} выбрано</span><span class="spacer"/><button v-if="running" class="secondary" :disabled="stopping" @click="stop"><Square :size="15"/> Остановить</button><button class="primary" :disabled="!ready||running||presetTesting||editing||commandDirty||savingPreset||scanning||!valid||!selected.length" @click="start"><Play :size="16"/> {{running?'Обработка…':'Запустить'}}</button></div></section>
+ <section v-if="inspected.length" class="panel source"><div class="section-head"><h2>Дорожки файла</h2><span class="spacer"/><button class="ghost" @click="inspected=[]">Закрыть</button></div><small>{{inspectName}}</small><div v-for="t in inspected" :key="t.id" class="track-info"><span>ID {{t.id}} · {{t.kind}}</span><span>{{t.codec}} · {{t.language}} {{t.default?"· Default":""}}</span><span>{{t.name}}</span></div></section><section v-if="expertMode" class="panel log"><div class="section-head"><Terminal :size="19"/><h2>Журнал выполнения</h2><span class="spacer"/><span class="muted">{{done}} / {{total}}</span></div><progress :value="done" :max="total||1"/><div ref="logPanel" class="log-lines" role="log"><span v-if="!logs.length" class="muted">Ожидание запуска…</span><div v-for="(l,i) in logs" :key="i" :class="{err:l.error}">{{l.message}}</div></div></section>
+ <OperationHelp :description="help[req.kind]" :steps="[...instructions[req.kind],['folders','collect'].includes(req.kind)?'Перетащите папку в окно — очередь заполнится автоматически.':'Перетащите файл или папку в окно — очередь заполнится автоматически.']"/>
+ <Teleport to="body"><div v-if="presetModal" class="mux-settings-backdrop" @click.self="presetModal=false" @keydown="presetModalKey"><section class="panel mux-settings-dialog preset-error-dialog" role="dialog" aria-modal="true" aria-label="Ошибка тестирования пресета"><div class="section-head"><AlertCircle :size="20" class="preset-error"/><h2>Ошибка тестирования пресета</h2><span class="spacer"/><button class="secondary icon-button" aria-label="Закрыть ошибку" @click="presetModal=false"><X :size="18"/></button></div><div class="mux-settings-body"><pre class="preset-error-log">{{presetError}}</pre></div><div class="queue-footer"><span class="spacer"/><button class="secondary" @click="presetModal=false">Закрыть</button></div></section></div></Teleport>
+ <Teleport to="body"><div v-if="confirmPreset" class="mux-settings-backdrop" @click.self="confirmPreset=null" @keydown="confirmKey"><section class="panel mux-settings-dialog preset-error-dialog preset-confirm-dialog" role="dialog" aria-modal="true" :aria-label="confirmPreset==='replace'?'Замена пресета':'Несохранённые изменения'"><div class="section-head"><AlertCircle :size="20" class="preset-error"/><h2>{{confirmPreset==='replace'?'Замена пресета':'Несохранённые изменения'}}</h2></div><div class="mux-settings-body"><p>{{confirmPreset==='replace'?'Вы уверены, что хотите заменить параметры готового пресета?':'Вы уверены, что хотите выйти из редактирования пресета? Несохранённые настройки будут потеряны.'}}</p></div><div class="queue-footer"><span class="spacer"/><button class="secondary" @click="confirmPreset=null">Отмена</button><button class="primary" @click="confirmPresetAction">{{confirmPreset==='replace'?'Да, заменить':'Да, выйти'}}</button></div></section></div></Teleport>
+</template>

@@ -1,0 +1,582 @@
+use crate::model::{Engine, Settings, Task};
+use std::{
+    fs::{self, OpenOptions},
+    io::{self, Read},
+    path::{Path, PathBuf},
+    process::{Child, Command, ExitStatus, Stdio},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    thread,
+    time::Duration,
+};
+
+pub(crate) type Log = Arc<dyn Fn(String, bool) + Send + Sync>;
+
+pub(crate) fn cmd(path: &str, cwd: &Path) -> Result<Command, String> {
+    let p = Path::new(path);
+    if !p.is_absolute() || !p.is_file() {
+        return Err(format!("Утилита не найдена: {path}"));
+    }
+    let mut c = Command::new(p);
+    c.current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // CREATE_NO_WINDOW prevents console windows from appearing for each utility.
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        c.creation_flags(CREATE_NO_WINDOW);
+    }
+    Ok(c)
+}
+fn capture<R: Read + Send + 'static>(
+    mut reader: R,
+    label: &'static str,
+    log: Log,
+) -> thread::JoinHandle<()> {
+    thread::spawn(move || {
+        let mut buffer = [0; 4096];
+        let mut line = Vec::new();
+        while let Ok(n) = reader.read(&mut buffer) {
+            if n == 0 {
+                break;
+            }
+            for &b in &buffer[..n] {
+                if (b == b'\r' || b == b'\n' || line.len() >= 8192) && !line.is_empty() {
+                    let decoded = String::from_utf8_lossy(&line);
+                    let text = decoded.trim();
+                    if !text.is_empty() {
+                        log(format!("[{label}] {text}"), false);
+                    }
+                    line.clear();
+                }
+                if b != b'\r' && b != b'\n' {
+                    line.push(b);
+                }
+            }
+        }
+        if !line.is_empty() {
+            log(
+                format!("[{label}] {}", String::from_utf8_lossy(&line)),
+                false,
+            );
+        }
+    })
+}
+pub(crate) fn collect(
+    child: &mut Child,
+    label: &'static str,
+    log: &Log,
+) -> Vec<thread::JoinHandle<()>> {
+    let mut threads = vec![];
+    if let Some(r) = child.stdout.take() {
+        threads.push(capture(r, label, Arc::clone(log)));
+    }
+    if let Some(r) = child.stderr.take() {
+        threads.push(capture(r, label, Arc::clone(log)));
+    }
+    threads
+}
+pub(crate) fn kill(child: &mut Child) {
+    let _ = child.kill();
+    let _ = child.wait();
+}
+pub(crate) fn wait(
+    children: &mut [&mut Child],
+    cancel: &AtomicBool,
+) -> Result<Vec<ExitStatus>, String> {
+    let mut statuses = vec![None; children.len()];
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            for c in children.iter_mut() {
+                kill(c);
+            }
+            return Err("Отменено".into());
+        }
+        for i in 0..children.len() {
+            if statuses[i].is_none() {
+                match children[i].try_wait() {
+                    Ok(status) => statuses[i] = status,
+                    Err(e) => {
+                        for c in children.iter_mut() {
+                            kill(c);
+                        }
+                        return Err(e.to_string());
+                    }
+                }
+            }
+        }
+        if let Some(status) = statuses.iter().flatten().find(|s| !s.success()) {
+            for (i, c) in children.iter_mut().enumerate() {
+                if statuses[i].is_none() {
+                    kill(c);
+                }
+            }
+            return Err(format!("Код завершения: {status}"));
+        }
+        if statuses.iter().all(Option::is_some) {
+            return Ok(statuses.into_iter().flatten().collect());
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+pub(crate) fn single(
+    mut c: Command,
+    label: &'static str,
+    cancel: &AtomicBool,
+    log: &Log,
+) -> Result<(), String> {
+    let mut child = c.spawn().map_err(|e| e.to_string())?;
+    let readers = collect(&mut child, label, log);
+    let status = wait(&mut [&mut child], cancel);
+    for r in readers {
+        let _ = r.join();
+    }
+    status.map(|_| ())
+}
+fn ffmpeg_input(c: &mut Command, task: &Task) {
+    c.args([
+        "-hide_banner",
+        "-nostdin",
+        "-loglevel",
+        "warning",
+        "-stats",
+        "-n",
+    ]);
+    c.arg("-i")
+        .arg(&task.input)
+        .args(["-map", "0:a:0", "-vn", "-sn", "-dn"]);
+    if task.delay > 0 {
+        c.args(["-af", &format!("adelay={}:all=1", task.delay)]);
+    }
+    if task.delay < 0 {
+        let millis = task.delay.unsigned_abs();
+        let (seconds, fraction) = (millis / 1000, millis % 1000);
+        c.args([
+            "-af",
+            &format!("atrim=start={seconds}.{fraction:03},asetpts=PTS-STARTPTS"),
+        ]);
+    }
+}
+pub(crate) fn eac_path(c: &mut Command, path: &Path) {
+    // eac3to treats unquoted plus as file concatenation, even inside filenames.
+    #[cfg(windows)]
+    {
+        use std::ffi::OsString;
+        use std::os::windows::process::CommandExt;
+        let mut quoted = OsString::from("\"");
+        quoted.push(path.as_os_str());
+        quoted.push("\"");
+        c.raw_arg(quoted);
+    }
+    #[cfg(not(windows))]
+    {
+        c.arg(path);
+    }
+}
+pub(crate) fn eac_audio_options(c: &mut Command, settings: &Settings, input: &Path, output: &Path) {
+    let input_ext = input.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    let output_ext = output.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    if settings.keep_dialnorm && ["ac3", "eac3", "thd", "truehd"].contains(&input_ext.as_str()) {
+        c.arg("-keepdialnorm");
+    }
+    if settings.eac3to_normalize && ["flac", "wav", "w64"].contains(&output_ext.as_str()) {
+        c.arg("-normalize");
+    }
+}
+fn pipe(
+    task: &Task,
+    temp: &Path,
+    s: &Settings,
+    cancel: &AtomicBool,
+    log: &Log,
+) -> Result<(), String> {
+    let cwd = temp.parent().ok_or("Некорректный выходной путь")?;
+    let mut ff = cmd(&s.tools.ffmpeg, cwd)?;
+    ffmpeg_input(&mut ff, task);
+    ff.args(["-c:a", "pcm_s24le", "-f", "wav", "pipe:1"]);
+    let mut qaac = cmd(&s.tools.qaac, cwd)?;
+    qaac.args([
+        "--tvbr",
+        &s.qaac_quality.to_string(),
+        "--quality",
+        &s.qaac_encoder_quality.to_string(),
+        "--ignorelength",
+        "-",
+        "-o",
+    ])
+    .arg(temp);
+    run_pipeline(ff, qaac, "Не удалось открыть поток WAV", cancel, log)
+}
+// Connect FFmpeg stdout directly to QAAC, reap both children on every failure path.
+pub(crate) fn run_pipeline(
+    mut ff: Command,
+    mut qaac: Command,
+    missing_stream: &str,
+    cancel: &AtomicBool,
+    log: &Log,
+) -> Result<(), String> {
+    let mut producer = ff.spawn().map_err(|e| e.to_string())?;
+    let Some(output) = producer.stdout.take() else {
+        kill(&mut producer);
+        return Err(missing_stream.into());
+    };
+    qaac.stdin(Stdio::from(output));
+    let mut threads = collect(&mut producer, "FFmpeg", log);
+    let spawned = qaac.spawn();
+    // Command retains the pipe handle; release it so an early consumer exit unblocks FFmpeg.
+    drop(qaac);
+    let mut consumer = match spawned {
+        Ok(c) => c,
+        Err(e) => {
+            kill(&mut producer);
+            for r in threads {
+                let _ = r.join();
+            }
+            return Err(e.to_string());
+        }
+    };
+    threads.extend(collect(&mut consumer, "QAAC", log));
+    let status = wait(&mut [&mut producer, &mut consumer], cancel);
+    for r in threads {
+        let _ = r.join();
+    }
+    status.map(|_| ())
+}
+pub(crate) fn publish(temp: &Path, output: &Path) -> Result<(), String> {
+    let size = fs::metadata(temp)
+        .map_err(|e| format!("Выходной файл не создан: {e}"))?
+        .len();
+    if size == 0 {
+        return Err("Результат пуст".into());
+    }
+    if fs::hard_link(temp, output).is_ok() {
+        return Ok(());
+    }
+    // Filesystems without hardlinks: create_new guarantees no overwrite.
+    let mut dest = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(output)
+        .map_err(|e| format!("Не удалось создать результат (возможно, уже существует): {e}"))?;
+    let result = (|| {
+        let mut src = fs::File::open(temp)?;
+        io::copy(&mut src, &mut dest)?;
+        dest.sync_all()
+    })();
+    drop(dest);
+    if let Err(e) = result {
+        let _ = fs::remove_file(output);
+        return Err(e.to_string());
+    }
+    Ok(())
+}
+pub(crate) fn execute(
+    task: &Task,
+    settings: &Settings,
+    cancel: &AtomicBool,
+    log: &Log,
+) -> Result<(), String> {
+    settings.validate()?;
+    if task.output.exists() {
+        return Err("Результат уже существует".into());
+    }
+    let parent = task.output.parent().ok_or("Некорректный выходной путь")?;
+    let folder = tempfile::Builder::new()
+        .prefix(".dub-")
+        .tempdir_in(parent)
+        .map_err(|e| e.to_string())?;
+    let ext = task.output.extension().unwrap_or_default();
+    let temp: PathBuf = folder.path().join("result").with_extension(ext);
+    match task.engine {
+        Engine::Copy => {
+            fs::copy(&task.input, &temp).map_err(|e| e.to_string())?;
+        }
+        Engine::Eac3to => {
+            let mut c = cmd(&settings.tools.eac3to, folder.path())?;
+            eac_path(&mut c, &task.input);
+            eac_path(&mut c, &temp);
+            c.arg(format!("{:+}ms", task.delay)).arg("-progressnumbers");
+            eac_audio_options(&mut c, settings, &task.input, &temp);
+            single(c, "eac3to", cancel, log)?;
+        }
+        Engine::Ffmpeg => {
+            let mut c = cmd(&settings.tools.ffmpeg, folder.path())?;
+            ffmpeg_input(&mut c, task);
+            if ext.to_str().unwrap_or("").eq_ignore_ascii_case("mp3") {
+                c.args(["-c:a", "libmp3lame", "-q:a", &settings.mp3_quality.to_string()]);
+            } else {
+                c.args(["-c:a", "libvorbis", "-q:a", &settings.vorbis_quality.to_string()]);
+            }
+            c.arg(&temp);
+            single(c, "FFmpeg", cancel, log)?;
+        }
+        Engine::Qaac => pipe(task, &temp, settings, cancel, log)?,
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return Err("Отменено".into());
+    }
+    publish(&temp, &task.output)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn copy_preserves_source_and_never_overwrites_result() {
+        let root = tempfile::tempdir().unwrap();
+        let input = root.path().join("source.flac");
+        let output = root.path().join("source-new.flac");
+        fs::write(&input, b"test audio payload").unwrap();
+        let task = Task {
+            input: input.clone(),
+            output: output.clone(),
+            folder: "0".into(),
+            name: "source.flac".into(),
+            delay: 0,
+            engine: Engine::Copy,
+            warning: None,
+        };
+        let log: Log = Arc::new(|_, _| {});
+        let cancel = AtomicBool::new(false);
+        execute(&task, &Settings::default(), &cancel, &log).unwrap();
+        assert_eq!(fs::read(&output).unwrap(), fs::read(&input).unwrap());
+        fs::write(&input, b"new source payload").unwrap();
+        assert!(execute(&task, &Settings::default(), &cancel, &log).is_err());
+        assert_eq!(fs::read(&output).unwrap(), b"test audio payload");
+    }
+
+    #[test]
+    fn cancelled_copy_does_not_publish() {
+        let root = tempfile::tempdir().unwrap();
+        let input = root.path().join("source.flac");
+        let output = root.path().join("source-new.flac");
+        fs::write(&input, b"test audio payload").unwrap();
+        let task = Task {
+            input,
+            output: output.clone(),
+            folder: "0".into(),
+            name: "source.flac".into(),
+            delay: 0,
+            engine: Engine::Copy,
+            warning: None,
+        };
+        let log: Log = Arc::new(|_, _| {});
+        assert!(execute(&task, &Settings::default(), &AtomicBool::new(true), &log).is_err());
+        assert!(!output.exists());
+    }
+
+    #[test]
+    #[ignore = "requires the locally installed FFmpeg executable"]
+    fn ffmpeg_delay_smoke() {
+        let root = tempfile::tempdir().unwrap();
+        let input = root.path().join("source ! +.mp3");
+        let mut settings = Settings::default();
+        if let Ok(path) = std::env::var("DUB_TEST_FFMPEG") {
+            settings.tools.ffmpeg = path;
+        }
+        let status = Command::new(&settings.tools.ffmpeg)
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "anullsrc=r=48000:cl=stereo",
+                "-t",
+                "1",
+                "-c:a",
+                "libmp3lame",
+            ])
+            .arg(&input)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        for (delay, expected) in [(200, 1.2), (-100, 0.9)] {
+            let output = root.path().join(format!("source ! +{delay}-new.mp3"));
+            let task = Task {
+                input: input.clone(),
+                output: output.clone(),
+                folder: format!("{delay:+}"),
+                name: "source ! +.mp3".into(),
+                delay,
+                engine: Engine::Ffmpeg,
+                warning: None,
+            };
+            let log: Log = Arc::new(|message, _| eprintln!("{message}"));
+            execute(&task, &settings, &AtomicBool::new(false), &log).unwrap();
+            assert!(fs::metadata(&output).unwrap().len() > 0);
+            assert!(input.exists());
+            let probe = Path::new(&settings.tools.ffmpeg).with_file_name(if cfg!(windows) {
+                "ffprobe.exe"
+            } else {
+                "ffprobe"
+            });
+            let data = Command::new(probe)
+                .args([
+                    "-v",
+                    "error",
+                    "-show_entries",
+                    "format=duration",
+                    "-of",
+                    "default=noprint_wrappers=1:nokey=1",
+                ])
+                .arg(&output)
+                .output()
+                .unwrap();
+            assert!(data.status.success());
+            let duration: f64 = String::from_utf8(data.stdout)
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            assert!(
+                (duration - expected).abs() < 0.08,
+                "unexpected duration: {duration}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pipeline_success_failure_and_cancel() {
+        fn producer() -> Command {
+            let mut c = Command::new("printf");
+            c.arg("synthetic PCM")
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            c
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("payload");
+        let log: Log = Arc::new(|_, _| {});
+        let consumer = || {
+            let mut c = Command::new("cat");
+            c.stdout(fs::File::create(&output).unwrap())
+                .stderr(Stdio::piped());
+            c
+        };
+        let cancel = AtomicBool::new(false);
+        run_pipeline(producer(), consumer(), "missing", &cancel, &log).unwrap();
+        assert_eq!(fs::read(&output).unwrap(), b"synthetic PCM");
+        assert!(run_pipeline(
+            producer(),
+            Command::new(dir.path().join("nonexistent")),
+            "missing",
+            &cancel,
+            &log
+        )
+        .is_err());
+        let mut missing = Command::new("true");
+        missing.stdout(Stdio::null());
+        assert_eq!(
+            run_pipeline(missing, consumer(), "missing", &cancel, &log).unwrap_err(),
+            "missing"
+        );
+        let mut fail = Command::new("false");
+        fail.stdout(Stdio::piped()).stderr(Stdio::piped());
+        assert!(run_pipeline(fail, consumer(), "missing", &cancel, &log)
+            .unwrap_err()
+            .contains("Код завершения"));
+        cancel.store(true, Ordering::Relaxed);
+        assert_eq!(
+            run_pipeline(producer(), consumer(), "missing", &cancel, &log).unwrap_err(),
+            "Отменено"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pipeline_early_consumer_exit_unblocks_producer() {
+        let mut producer = Command::new("yes");
+        producer.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut consumer = Command::new("head");
+        consumer
+            .args(["-c", "1"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        let cancel = Arc::new(AtomicBool::new(false));
+        let stop = Arc::clone(&cancel);
+        // Bound the test even if the pipe handle is accidentally retained again.
+        let (finished, watchdog) = std::sync::mpsc::channel::<()>();
+        let thread = thread::spawn(move || {
+            if watchdog.recv_timeout(Duration::from_secs(3)).is_err() {
+                stop.store(true, Ordering::Relaxed);
+            }
+        });
+        let log: Log = Arc::new(|_, _| {});
+        let result = run_pipeline(producer, consumer, "missing", &cancel, &log);
+        let _ = finished.send(());
+        thread.join().unwrap();
+        assert!(result.unwrap_err().contains("Код завершения"));
+        assert!(!cancel.load(Ordering::Relaxed), "pipeline did not unblock");
+    }
+
+    #[test]
+    #[ignore = "requires locally installed FFmpeg and QAAC executables"]
+    fn qaac_pipe_smoke() {
+        let root = tempfile::tempdir().unwrap();
+        let input = root.path().join("source ! +.m4a");
+        let output = root.path().join("source ! +-new.m4a");
+        let settings = Settings::default();
+        let status = Command::new(&settings.tools.ffmpeg)
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "anullsrc=r=48000:cl=stereo",
+                "-t",
+                "1",
+                "-c:a",
+                "aac",
+            ])
+            .arg(&input)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let task = Task {
+            input,
+            output: output.clone(),
+            folder: "-100".into(),
+            name: "source ! +.m4a".into(),
+            delay: -100,
+            engine: Engine::Qaac,
+            warning: None,
+        };
+        let log: Log = Arc::new(|message, _| eprintln!("{message}"));
+        execute(&task, &settings, &AtomicBool::new(false), &log).unwrap();
+        assert!(fs::metadata(&output).unwrap().len() > 0);
+        let probe = Path::new(&settings.tools.ffmpeg).with_file_name("ffprobe.exe");
+        let data = Command::new(probe)
+            .args([
+                "-v",
+                "error",
+                "-show_entries",
+                "format=duration",
+                "-of",
+                "default=noprint_wrappers=1:nokey=1",
+            ])
+            .arg(&output)
+            .output()
+            .unwrap();
+        assert!(data.status.success());
+        let duration: f64 = String::from_utf8(data.stdout)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(
+            (duration - 0.9).abs() < 0.08,
+            "unexpected duration: {duration}"
+        );
+    }
+}
