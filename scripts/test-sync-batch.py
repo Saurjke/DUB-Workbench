@@ -1,0 +1,174 @@
+"""Production frontend regression: batch matching and incremental metadata."""
+from pathlib import Path
+exec(Path(__file__).with_name('test-ui.py').read_text(encoding='utf-8').split('server=subprocess.Popen',1)[0])
+init=init.replace("if(cmd==='load_settings')", """
+ if(cmd==='mux_list'&&args.kind==='sync'){
+  if(args.path==='D:/orig')return ['D:/orig/[Reference] Demo Series - 01 [BD 1080p].flac','D:/orig/[Reference] Demo Series - 02 [BD 1080p].flac','D:/orig/[Reference] Demo Series - 03 [BD 1080p].flac'];
+  if(args.path==='E:/dub')return ['E:/dub/[Dub] Demo Series 03.flac','E:/dub/[Dub] Demo Series 01.flac','E:/dub/[Dub] Demo Series 05.flac'];
+  return [args.path];
+ }
+ if(cmd==='audio_sync_streams'){
+  await new Promise(r=>setTimeout(r,60));
+  return [{index:2,label:'#2 · FLAC'},{index:3,label:'#3 · AAC'}];
+ }
+ if(cmd==='audio_sync_analyze'){
+  await window.__emit('audio-sync-progress',{percent:45,stage:'Сопоставление'});
+  await new Promise(r=>setTimeout(r,500));
+  if(args.reference.includes('03'))return {status:'uncertain',delay_ms:null,provisional_delay_ms:-995,tempo:null,fps:null,score:.73,precision_ms:null,spread_ms:20,reference_ms:95000,target_ms:92000,points:[{time_ms:10000,delay_ms:-995,score:.73,fine:true,accepted:true}]};
+  return {status:'constant',delay_ms:-994,tempo:1,fps:null,score:.91,precision_ms:5,spread_ms:7,reference_ms:95000,target_ms:92000,points:[{time_ms:10000,delay_ms:-994,score:.91,fine:true,accepted:true},{time_ms:80000,delay_ms:-995,score:.92,fine:true,accepted:true}]};
+ }
+ if(cmd==='cancel_tasks')return null;
+ if(cmd==='load_settings')""")
+init=init.replace("if(cmd==='mux_inspect')return", "if(cmd==='mux_inspect'){await new Promise(r=>setTimeout(r,args.path.includes('01')?120:args.path.includes('02')?1800:350));if(args.path.includes('03'))throw Error('Test unreadable');} if(cmd==='mux_inspect')return")
+server=subprocess.Popen(["node",str(root/"node_modules/vite/bin/vite.js"),"preview","--host","127.0.0.1","--port","4179","--strictPort"],cwd=root,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+try:
+    for _ in range(80):
+        try:
+            urllib.request.urlopen("http://127.0.0.1:4179",timeout=1);break
+        except Exception:time.sleep(.1)
+    with sync_playwright() as p:
+        browser=p.chromium.launch(executable_path=os.environ.get("CHROMIUM_PATH","/usr/bin/chromium"),headless=True,args=["--no-sandbox","--disable-background-networking","--disable-component-update","--disable-sync","--disable-breakpad","--disable-crash-reporter","--proxy-server=http://127.0.0.1:9","--proxy-bypass-list=127.0.0.1;localhost"])
+        page=browser.new_page(viewport={"width":1450,"height":920})
+        errors=[];page.on("pageerror",lambda e:errors.append(str(e)))
+        page.add_init_script(init)
+        page.goto("http://127.0.0.1:4179")
+        def nav(name):page.locator(".sidebar").get_by_role("button",name=name,exact=True).click()
+        nav("Audio Sync")
+        page.locator("#sync-reference").fill("D:/simple.flac")
+        page.get_by_role("tab",name="Пакетное сравнение").click()
+        page.locator("#batch-sync-reference").fill("D:/orig")
+        page.get_by_role("button",name="Загрузить — Оригиналы").click()
+        # Originals are visible independently, before the second source is loaded.
+        rows=page.locator(".batch-match-row")
+        expect(rows).to_have_count(3)
+        expect(rows.nth(0).locator(".batch-match-cell").first).to_contain_text("Demo Series - 01")
+        expect(rows.nth(0).locator(".batch-match-cell").last).to_have_text("1—")
+        assert page.locator(".sync-mode-tabs").bounding_box()["width"]<page.locator(".sync-tab-content.batch-sync").bounding_box()["width"]
+        assert page.locator(".sync-segments").bounding_box()["width"]<page.locator(".sync-tab-content.batch-sync").bounding_box()["width"]
+        mode_rect=page.locator(".sync-mode-tabs").bounding_box()
+        seg_rect=page.locator(".sync-segments").bounding_box()
+        assert abs(mode_rect["y"]+mode_rect["height"]/2-seg_rect["y"]-seg_rect["height"]/2)<1
+        assert seg_rect["x"]>=mode_rect["x"]+mode_rect["width"]
+        page.locator("#batch-sync-target").fill("E:/dub")
+        page.get_by_role("button",name="Загрузить — Сравниваемые дорожки").click()
+        rows=page.locator(".batch-match-row")
+        expect(rows).to_have_count(4)
+        expect(rows.nth(0)).to_contain_text("Demo Series 01.flac")
+        expect(rows.nth(1).locator(".batch-match-cell").last).to_have_text("2—")
+        expect(rows.nth(2)).to_contain_text("Demo Series 03.flac")
+        expect(rows.nth(3).locator(".batch-match-cell").last).to_contain_text("Demo Series 05.flac")
+        expect(rows.locator("[role=combobox]")).to_have_count(0)
+        if os.getenv("SYNC_BATCH_SCREENSHOTS"):page.screenshot(path=str(root.parent/"sync-batch-matching.png"),full_page=True)
+        expect(page.locator(".batch-match .section-head > button").first).to_have_text("К проверке")
+        expect(page.locator(".batch-match .section-head > button").first).to_have_class("secondary")
+        page.get_by_role("button",name="К проверке").click()
+        queue=page.locator(".batch-queue tbody tr")
+        expect(queue).to_have_count(2)
+        head=page.locator(".batch-queue-head")
+        expect(head.get_by_role("button",name="Анализ выбранных")).to_be_visible()
+        expect(head.get_by_role("button",name="Копировать Delay")).to_be_visible()
+        expect(head.locator(".batch-total-progress")).to_have_text("0 / 2 · 0%")
+        expect(page.locator(".batch-queue .queue-footer")).to_have_count(0)
+        for width in [1920,1450,930]:
+            page.set_viewport_size({"width":width,"height":920})
+            assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+            centers=head.locator(".batch-queue-summary > *").evaluate_all("els=>els.map(e=>{const r=e.getBoundingClientRect();return r.top+r.height/2})")
+            assert max(centers)-min(centers)<1,centers
+        page.set_viewport_size({"width":1450,"height":920})
+
+        page.get_by_role("button",name="Анализ выбранных").click()
+        expect(queue.nth(0)).to_contain_text("45%")
+        expect(queue.nth(0)).to_contain_text("Постоянный сдвиг")
+        expect(queue.nth(1)).to_contain_text("45%")
+        expect(queue.nth(1)).to_contain_text("Предварительный")
+        expect(head.locator(".batch-total-progress")).to_have_text("2 / 2 · 100%")
+        expect(queue.nth(1)).to_contain_text("≈")
+        expect(queue.nth(0)).to_contain_text("91%")
+        if os.getenv("SYNC_BATCH_SCREENSHOTS"):page.screenshot(path=str(root.parent/"sync-batch-queue.png"),full_page=True)
+        assert page.evaluate("window.__requests.filter(r=>r.cmd==='audio_sync_analyze').map(r=>[r.args.reference,r.args.target]).every(([a,b])=>a.includes('01')&&b.includes('01')||a.includes('03')&&b.includes('03'))")
+        # Full report is shared with the single-file view, and belongs to the clicked pair.
+        requests_before=page.evaluate("window.__requests.filter(r=>r.cmd==='audio_sync_analyze').length")
+        queue.nth(0).locator(".batch-detail-button").click()
+        dialog=page.get_by_role("dialog",name="Результат анализа")
+        expect(dialog).to_be_visible()
+        expect(dialog.locator(".sync-hero strong")).to_contain_text("994")
+        expect(dialog.locator(".sync-table-row")).to_have_count(2)
+        expect(dialog.locator(".sync-command code")).to_contain_text("Demo Series 01.flac")
+        expect(dialog.locator(".sync-command code")).to_contain_text("-map 0:2")
+        assert dialog.evaluate("e=>e.scrollHeight>e.clientHeight")
+        dialog.locator(".sync-command code").scroll_into_view_if_needed()
+        assert dialog.evaluate("e=>e.scrollTop>0")
+        expect(dialog.get_by_text("Команда для создания отдельной дорожки",exact=False)).to_be_visible()
+        page.keyboard.press("Escape")
+        expect(dialog).not_to_be_visible()
+        queue.nth(1).locator(".batch-detail-button").click()
+        expect(dialog.locator(".sync-hero strong")).to_contain_text("995")
+        expect(dialog.locator(".sync-command")).to_have_count(0)
+        expect(dialog.locator(".sync-table-row")).to_have_count(1)
+        dialog.get_by_role("button",name="Закрыть результат анализа").click()
+        expect(dialog).not_to_be_visible()
+        assert page.evaluate("window.__requests.filter(r=>r.cmd==='audio_sync_analyze').length")==requests_before
+        page.get_by_role("tab",name="Простое сравнение").click()
+        expect(page.locator("#sync-reference")).to_have_value("D:/simple.flac")
+        page.get_by_role("tab",name="Пакетное сравнение").click()
+        expect(queue).to_have_count(2)
+        page.get_by_role("tab",name="Сопоставление").click()
+        rows.nth(3).locator(".batch-match-cell").last.click()
+        page.get_by_role("button",name="Файл выше",exact=True).click()
+        page.get_by_role("button",name="Файл выше",exact=True).click()
+        expect(rows.nth(1)).to_contain_text("Demo Series 05.flac")
+        expect(rows.nth(1)).to_contain_text("Номер серии отличается")
+        rows.nth(3).locator(".batch-match-cell").last.click()
+        page.get_by_role("button",name="Файл выше",exact=True).click()
+        expect(rows.nth(2)).to_contain_text("Demo Series 03.flac")
+        expect(rows.nth(1).locator(".batch-match-cell").first).to_contain_text("Demo Series - 02")
+        page.get_by_role("button",name="К проверке").click()
+        expect(queue).to_have_count(3)
+        page.get_by_role("button",name="Анализ выбранных").click()
+        expect(queue.nth(0)).to_contain_text("45%")
+        page.get_by_role("button",name="Остановить").click()
+        expect(queue.nth(0)).to_contain_text("Отменено")
+        expect(queue.nth(1)).to_contain_text("Ожидание")
+        page.get_by_role("tab",name="Сопоставление").click()
+        rows.nth(1).locator(".batch-match-cell").last.click()
+        page.get_by_role("button",name="Удалить файл",exact=True).click()
+        expect(rows.nth(1).locator(".batch-match-cell").last).to_have_text("2—")
+        expect(rows.nth(2)).to_contain_text("Demo Series 03.flac")
+        rows.nth(0).locator(".batch-match-cell").first.click()
+        page.get_by_role("button",name="Файл ниже",exact=True).click()
+        expect(rows.nth(1).locator(".batch-match-cell").first).to_contain_text("Demo Series - 01")
+        page.get_by_role("button",name="В начало списка",exact=True).click()
+        expect(rows.nth(0).locator(".batch-match-cell").first).to_contain_text("Demo Series - 01")
+        nav("Другие операции")
+        expect(page.get_by_role("button",name="Собрать файлы",exact=True)).to_be_visible()
+        nav("MKV Merge")
+        page.locator("#mux-source-video").fill("D:/many")
+        page.get_by_role("button",name="Загрузить по пути").click()
+        expect(page.locator(".mux-video-scroll tbody tr")).to_have_count(13)
+        expect(page.get_by_role("button",name="Инфо о видео 01.mkv")).to_be_enabled()
+        expect(page.locator(".mux-meta-status").first).to_be_visible()
+        page.get_by_role("button",name="Инфо о видео 01.mkv").click()
+        expect(page.locator(".video-info-dialog")).to_be_visible()
+        page.get_by_role("button",name="Закрыть информацию о видео").click()
+        expect(page.get_by_role("button",name="Повторить").first).to_be_visible()
+        expect(page.get_by_role("button",name="Инфо о видео 02.mkv")).to_be_enabled()
+        widths=[]
+        for w in [1450,950,1250]:
+            page.set_viewport_size({"width":w,"height":920})
+            widths.append(page.locator(".sidebar").bounding_box()["width"])
+        assert widths==[252,252,252],widths
+        nav("Настройки")
+        sw=page.get_by_role("switch")
+        expect(sw).to_have_count(1)
+        sw.click();expect(sw).to_be_checked()
+        page.get_by_role("tab",name="Аудио").click()
+        expect(sw).to_have_count(2)
+        page.locator(".sidebar-version").click()
+        expect(page.locator(".history-release.current")).to_contain_text("v0.3.25")
+        delta=page.locator(".history-release").first.evaluate("""e=>{const p=getComputedStyle(e,'::before'),l=e.parentElement.getBoundingClientRect().left+1;return e.getBoundingClientRect().left+parseFloat(getComputedStyle(e).borderLeftWidth)+parseFloat(p.left)-l}""")
+        assert abs(delta)<.5,delta
+        assert not errors,errors
+        print("PASS: Batch matching, missing series, manual pairing, progress/results, cancellation, MKV incremental load, sidebar, switches, history")
+        browser.close()
+finally:
+    server.terminate();server.wait(timeout=10)

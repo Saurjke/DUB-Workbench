@@ -33,7 +33,7 @@ releases.sort((a,b)=>{const x=a.version.split('.').map(Number),y=b.version.split
 .history-summary{display:inline-flex;align-items:center;gap:8px;align-self:flex-start;border:1px solid var(--border);background:var(--surface);padding:8px 12px;border-radius:7px;color:var(--muted);font-size:13px;width:fit-content}
 .history-timeline{display:grid;gap:18px;margin:6px 0 0 12px;padding-left:28px;border-left:2px solid color-mix(in srgb,var(--accent) 45%,var(--border))}
 .history-release{position:relative;padding:24px;display:grid;gap:13px;min-width:0}
-.history-release:before{content:'';position:absolute;left:-36px;top:31px;width:14px;height:14px;border:2px solid var(--accent);background:var(--panel);border-radius:50%}
+.history-release:before{content:'';position:absolute;left:-30px;transform:translateX(-50%);top:31px;width:14px;height:14px;border:2px solid var(--accent);background:var(--panel);border-radius:50%}
 .history-release.current:before{background:var(--accent);outline:4px solid color-mix(in srgb,var(--accent) 18%,transparent)}
 .history-badges{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .history-version,.history-current,.history-kind{padding:5px 10px;border:1px solid var(--border);border-radius:20px;font-size:12px;font-weight:600;white-space:nowrap;color:var(--muted);background:var(--surface)}

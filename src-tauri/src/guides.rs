@@ -28,6 +28,10 @@ pub(crate) fn open_update(tool: &str) -> Result<(), String> {
     launch(update_url(tool).ok_or("Неизвестная утилита")?)
 }
 
+pub(crate) fn open_project_repository() -> Result<(), String> {
+    launch("https://github.com/Saurjke/DUB-Workbench")
+}
+
 fn launch(url: &str) -> Result<(), String> {
     #[cfg(windows)]
     let mut command = {

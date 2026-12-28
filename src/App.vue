@@ -7,6 +7,7 @@ import {themes,initialTheme,setTheme,initialAppearance,setAppearance,type Appear
 import {Check,Layers,ExternalLink,Palette,Music,Github,ArrowUpRight,Sun,Moon} from 'lucide-vue-next';
 
 import AppSelect from './AppSelect.vue';
+import PreferenceSwitch from './PreferenceSwitch.vue';
 import OperationHelp from './OperationHelp.vue';
 import {Wrench, ArrowLeftRight, Gauge, Tags, Pencil, ListMusic, Film} from 'lucide-vue-next';
 import {getCurrentWindow} from '@tauri-apps/api/window';
@@ -28,7 +29,7 @@ type Task={input:string;output:string;folder:string;name:string;delay:number;eng
 type Settings={tools:{eac3to:string;ffmpeg:string;qaac:string;mkvmerge:string;mkvpropedit:string};qaac_quality:number;keep_dialnorm:boolean;qaac_encoder_quality:number;mp3_quality:number;vorbis_quality:number;eac3to_normalize:boolean;ffmpeg_bitrate:number;ffmpeg_aac_quality:number};
 type Job={input:string;status:string;message:string;done:number;total:number};
 type Log={message:string;error:boolean};
-const settings=ref<Settings>({tools:{eac3to:'C:\\Tools\\eac3to\\eac3to.exe',ffmpeg:'C:\\Tools\\ffmpeg\\bin\\ffmpeg.exe',qaac:'C:\\Tools\\Qaac\\qaac64.exe',mkvmerge:'C:\\Tools\\mkvtoolnix\\mkvmerge.exe',mkvpropedit:'C:\\Tools\\mkvtoolnix\\mkvpropedit.exe'},qaac_quality:91,keep_dialnorm:true,qaac_encoder_quality:2,mp3_quality:0,vorbis_quality:8,eac3to_normalize:false,ffmpeg_bitrate:256,ffmpeg_aac_quality:2});
+const settings=ref<Settings>({tools:{eac3to:'C:\\Media Tools\\eac3to\\eac3to.exe',ffmpeg:'C:\\Media Tools\\ffmpeg\\bin\\ffmpeg.exe',qaac:'C:\\Media Tools\\Qaac\\qaac64.exe',mkvmerge:'C:\\Media Tools\\mkvtoolnix\\mkvmerge.exe',mkvpropedit:'C:\\Media Tools\\mkvtoolnix\\mkvpropedit.exe'},qaac_quality:91,keep_dialnorm:true,qaac_encoder_quality:2,mp3_quality:0,vorbis_quality:8,eac3to_normalize:false,ffmpeg_bitrate:256,ffmpeg_aac_quality:2});
 const expertMode=ref(localStorage.getItem('dub-expert-mode')==='true');
 watch(expertMode,v=>localStorage.setItem('dub-expert-mode',String(v)));
 const toolNames=['eac3to','ffmpeg','qaac','mkvmerge','mkvpropedit'] as const;
@@ -50,6 +51,7 @@ function versionLabel(tool:typeof toolNames[number],i:number){
  if(versionLoading.value)return 'Определяем версию…';
  return toolVersions.value[i]?'Версия '+toolVersions.value[i]:'Версию определить не удалось';
 }
+async function openGithub(){try{await invoke('open_project_repository');}catch(e){showError(e);}}
 async function openUpdate(tool:typeof toolNames[number]){try{await invoke('open_tool_update',{tool});}catch(e){showError(e);}}
 const checkedPaths=ref<string[]>([]);
 const checkResult=ref<{kind:'success'|'warning'|'error';message:string}|null>(null);
@@ -228,10 +230,10 @@ onBeforeUnmount(()=>{clearTimeout(noticeTimer);clearTimeout(checkTimer);scanRevi
   <div class="nav-label">ИНСТРУМЕНТЫ</div>
   <button class="nav" :class="{active:page==='delay'}"  :disabled="running||childBusy" @click="goPage('delay')"><Clock :size="19"/> Пакетная задержка</button>
   <button v-for="item in navigation" :key="item.id" class="nav" :class="{active:page===item.id}" :disabled="running||childBusy" @click="goPage(item.id)"><component :is="item.icon" :size="19"/> {{item.label}}</button><div class="nav-label merge-label">ОБЪЕДИНЕНИЕ</div><button class="nav" :class="{active:page==='mux'}" :disabled="running||childBusy" @click="goPage('mux')"><Layers :size="19"/> MKV Merge</button><div class="nav-label merge-label">СРАВНЕНИЕ</div><button class="nav" :class="{active:page==='sync'}" :disabled="running||childBusy" @click="goPage('sync')"><Activity :size="19"/> Audio Sync</button><div class="sidebar-bottom">
-   <button class="nav github-link" aria-disabled="true" data-tooltip="Ссылка на репозиторий будет добавлена позднее"><Github :size="19"/> GitHub <ArrowUpRight :size="14" class="github-arrow"/></button>
+   <button class="nav github-link" data-tooltip="Открыть DUB Workbench на GitHub" @click="openGithub"><Github :size="19"/> GitHub <ArrowUpRight :size="14" class="github-arrow"/></button>
    <button class="nav" :class="{active:page==='settings'}"  :disabled="running||childBusy" @click="goPage('settings')"><Gear :size="19"/> Настройки</button>
    <div class="sidebar-divider" role="separator"></div>
-   <button type="button" class="nav sidebar-version" :class="{active:page==='history'}" :aria-current="page==='history'?'page':undefined" :disabled="running||childBusy" data-tooltip="История обновлений" @click="goPage('history')"><span>DUB Workbench · v0.3.19</span><ChevronRight :size="14"/></button>
+   <button type="button" class="nav sidebar-version" :class="{active:page==='history'}" :aria-current="page==='history'?'page':undefined" :disabled="running||childBusy" data-tooltip="История обновлений" @click="goPage('history')"><span>DUB Workbench · v0.3.25</span><ChevronRight :size="14"/></button>
   </div>
  </aside>
  <main ref="mainView">
@@ -241,7 +243,7 @@ onBeforeUnmount(()=>{clearTimeout(noticeTimer);clearTimeout(checkTimer);scanRevi
    <div v-if="batchActive&&batchError" class="alert error" role="alert"><AlertCircle :size="18"/><span>{{batchError}}</span><button class="ghost" @click="batchError=''">Закрыть</button></div>
    <div v-if="error&&(page==='settings'||!ready)" class="alert error" role="alert"><AlertCircle :size="18"/><span>{{error}}</span><button class="ghost" @click="error=''">Закрыть</button></div>
    <HomePane v-if="page==='home'" :tool-status="toolStatus" :ready="ready" @navigate="goPage($event)"/>
-   <HistoryPane v-else-if="page==='history'" current="0.3.19"/>
+   <HistoryPane v-else-if="page==='history'" current="0.3.25"/>
    <template v-else-if="batchActive">
     <div class="heading with-action"><div><h1 class="heading-icon tool-heading"><Clock :size="26"/> Пакетная задержка</h1></div><ScriptButton kind="delay" :disabled="running"/></div><div class="tool-tabs"><button v-for="[id,label] in [['delay','Пакетная задержка'],['manual_delay','Задержка вручную'],['folders','Создать папки из списка']]" :key="id" :class="id==='delay'?'primary':'secondary'" :disabled="running" @click="setOperation(id!)">{{label}}</button></div>
     <section class="source panel"><div class="field"><label for="root">Рабочая папка</label><div class="source-row"><div class="path-input"><FolderInput :size="19"/><input id="root" v-model="root" :disabled="running" placeholder="D:\Audio\Release" /></div><button class="secondary" :disabled="running" @click="selectFolder"><FolderOpen :size="17"/> Выбрать</button><button class="secondary icon-button" data-tooltip="Очистить источник" aria-label="Очистить источник" :disabled="running||!root" @click="clearBatch"><X :size="18"/></button></div></div></section>
@@ -259,7 +261,7 @@ onBeforeUnmount(()=>{clearTimeout(noticeTimer);clearTimeout(checkTimer);scanRevi
     <div class="heading"><div><h1>Настройки</h1></div></div>
     <div role="tablist" aria-label="Настройки приложения" class="settings-tabs"><button v-for="t in settingsTabs" :key="t.id" role="tab" :aria-selected="settingsTab===t.id" :class="settingsTab===t.id?'primary':'secondary'" @click="selectSettingsTab(t.id)"><component :is="t.icon" :size="17"/> {{t.label}}</button></div>
     <template v-if="settingsTab==='general'">
-     <section class="panel preferences"><h2><Terminal :size="18"/> Экспертные настройки</h2><label class="option"><input type="checkbox" v-model="expertMode"/> Показывать журналы выполнения во всех инструментах</label><small class="muted">Журналы продолжают собираться в фоне. Включите режим для диагностики ошибок.</small></section>
+     <section class="panel preferences"><h2><Terminal :size="18"/> Экспертные настройки</h2><PreferenceSwitch v-model="expertMode" label="Показывать журналы выполнения во всех инструментах" description="Журналы собираются в фоне; включите отображение, чтобы просматривать команды и диагностировать ошибки."/></section>
      <section class="panel preferences"><h2><Gear :size="18"/> Исполняемые файлы</h2>
       <div v-for="(tool,i) in toolNames" :key="tool" class="pref-row tool-pref-row">
        <div class="tool-pref-head"><label :for="tool">{{tool}} <span class="health" :class="{good:toolStatus[i]==='found'}">{{checkingTools?'Проверка…':toolStatus[i]==='found'?'Найден':toolStatus[i]==='missing'?'Не найден':'Не проверен'}}</span></label><span v-if="versionLabel(tool,i)" class="tool-version" :data-tooltip="versionLabel(tool,i)">{{versionLabel(tool,i)}}</span></div>
@@ -269,7 +271,7 @@ onBeforeUnmount(()=>{clearTimeout(noticeTimer);clearTimeout(checkTimer);scanRevi
      </section>
     </template>
     <template v-else-if="settingsTab==='audio'">
-     <section class="panel preferences"><h2><Music :size="18"/> eac3to</h2><label class="option"><input type="checkbox" v-model="settings.keep_dialnorm"/> Сохранить DialNorm для AC3 / E-AC3 / TrueHD</label><label class="option"><input type="checkbox" v-model="settings.eac3to_normalize"/> Нормализация пиков до 0 dBFS</label><small class="muted">Нормализация применяется только к PCM (WAV/W64) и FLAC при обработке; по умолчанию выключена. Копирование не изменяет звук.</small></section>
+     <section class="panel preferences"><h2><Music :size="18"/> eac3to</h2><PreferenceSwitch v-model="settings.keep_dialnorm" label="Сохранить DialNorm для AC3 / E-AC3 / TrueHD" description="Сохраняет значение нормализации диалогов при поддерживаемой обработке eac3to, не удаляя DialNorm."/><PreferenceSwitch v-model="settings.eac3to_normalize" label="Нормализация пиков до 0 dBFS" description="Выравнивает пиковый уровень при обработке PCM (WAV/W64) и FLAC. При копировании звук не изменяется."/></section>
      <section class="panel preferences"><h2><Music :size="18"/> QAAC</h2><div class="audio-settings-grid"><div class="pref-row"><label for="quality">TVBR по умолчанию: {{settings.qaac_quality}}</label><input id="quality" :style="{'--range-fill':(settings.qaac_quality/127*100)+'%'}" type="range" min="0" max="127" v-model.number="settings.qaac_quality"/></div><AppSelect label="Качество кодировщика QAAC" :model-value="String(settings.qaac_encoder_quality)" :options="[{value:'0',label:'0 · Быстро'},{value:'1',label:'1 · Баланс'},{value:'2',label:'2 · Максимум'}]" @update:model-value="settings.qaac_encoder_quality=Number($event)"/></div><small class="muted">TVBR используется при задержке M4A и как значение по умолчанию при выборе TVBR. Качество алгоритма — для всех операций QAAC.</small></section>
      <section class="panel preferences"><h2><Music :size="18"/> FFmpeg</h2><div class="audio-settings-grid"><div class="pref-row"><label for="mp3-quality">MP3 VBR: {{settings.mp3_quality}} (0 — наилучшее)</label><input id="mp3-quality" type="range" min="0" max="9" v-model.number="settings.mp3_quality" :style="{'--range-fill':(settings.mp3_quality/9*100)+'%'}"/></div><div class="pref-row"><label for="vorbis-quality">OGG Vorbis: {{settings.vorbis_quality}} (10 — наилучшее)</label><input id="vorbis-quality" type="range" min="0" max="10" v-model.number="settings.vorbis_quality" :style="{'--range-fill':(settings.vorbis_quality/10*100)+'%'}"/></div><AppSelect label="Битрейт AAC / AC3 по умолчанию, кбит/с" :model-value="String(settings.ffmpeg_bitrate)" :options="[32,40,48,56,64,80,96,112,128,160,192,224,256,320,384,448,512,576,640].map(n=>({value:String(n),label:String(n)}))" @update:model-value="settings.ffmpeg_bitrate=Number($event)"/><label class="pref-row">AAC VBR по умолчанию (1–5)<input type="number" min="1" max="5" v-model.number="settings.ffmpeg_aac_quality" placeholder="2"/></label></div><small class="muted">MP3 и OGG используют указанные качества при ненулевой задержке. Битрейт и AAC VBR — начальные значения кодирования, ручной выбор имеет приоритет.</small></section>
     </template>

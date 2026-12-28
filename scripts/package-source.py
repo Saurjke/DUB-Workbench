@@ -5,9 +5,9 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 SKIP_DIRS = {"node_modules", "target", "__pycache__", ".git", "gen"}
-SOURCE_DIRS = ("src", "src-tauri", "scripts", "checks", "dist")
+SOURCE_DIRS = ("src", "src-tauri", "scripts", "checks", "dist", "docs")
 REQUIRED = {
-    "src/App.vue", "src/AudioSyncPane.vue", "src/HistoryPane.vue", "CHANGELOG.md", "src-tauri/src/audio_sync.rs",
+    "src/App.vue", "src/AudioSyncPane.vue", "src/AudioSyncBatch.vue", "src/AudioSyncResult.vue", "src/PreferenceSwitch.vue", "scripts/test-settings-switch.py", "src/audioSyncTypes.ts", "src/syncMatching.ts", "scripts/test-sync-batch.py", "src/HistoryPane.vue", "CHANGELOG.md", "src-tauri/src/audio_sync.rs",
     "src-tauri/Cargo.toml", "src-tauri/Cargo.lock", "src-tauri/tauri.conf.json",
     "package.json", "package-lock.json", "tsconfig.json", "vite.config.ts",
     "build-windows.cmd", "dist/index.html",
@@ -20,7 +20,7 @@ def files():
     for directory in SOURCE_DIRS:
         for path in (ROOT / directory).rglob("*"):
             rel = path.relative_to(ROOT)
-            if path.is_file() and not SKIP_DIRS.intersection(rel.parts) and path.suffix not in {".pyc", ".log"}:
+            if path.is_file() and not SKIP_DIRS.intersection(rel.parts) and path.suffix not in {".pyc", ".log"} and not (directory=="checks" and path.suffix==".csv"):
                 yield path
 
 def main():

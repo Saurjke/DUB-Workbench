@@ -29,7 +29,7 @@ function panels(target:HTMLElement):HTMLElement[]{
  const content=target.querySelector<HTMLElement>('.content');
  if(!content)return [];
  return [...content.querySelectorAll<HTMLElement>(
-  ':scope > .panel,:scope > .stats,:scope > .operation-help,:scope > .home-section,:scope > .mux-fields > .panel'
+  ':scope > .panel,:scope > .stats,:scope > .operation-help,:scope > .home-section,:scope > .mux-fields > .panel,:scope > .sync-tab-content > .panel,:scope > .sync-tab-content > .operation-help,:scope > .sync-tab-content > .sync-tab-content > .panel'
  )];
 }
 

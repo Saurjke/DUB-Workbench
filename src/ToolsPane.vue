@@ -12,7 +12,7 @@ const props=defineProps<{page:string;kind:string;settings:object;ready:boolean;e
 const emit=defineEmits<{busy:[boolean];operation:[string];'update:folderList':[string]}>();
 const groups:Record<string,{title:string;items:[string,string][]}>={
  delay:{title:'Пакетная задержка',items:[['delay','Пакетная задержка'],['manual_delay','Задержка вручную'],['folders','Создать папки из списка']]},
- delayExtra:{title:'Другие операции',items:[['edit','Вставка / вырезка'],['collect','Собрать файлы -new'],['remove_audio','Удаление аудио']]},
+ delayExtra:{title:'Другие операции',items:[['edit','Вставка / вырезка'],['collect','Собрать файлы'],['remove_audio','Удаление аудио']]},
  convert:{title:'Кодирование аудио',items:[['convert','Контейнеры и аудио']]},
  fps:{title:'Изменение FPS аудио',items:[['fps','Изменить скорость']]},
  metadata:{title:'Метаданные',items:[['tags','Encoding settings'],['clear_tags','Очистить теги'],['attachments','Удалить вложения'],['crc','Удалить CRC32']]},
@@ -304,7 +304,7 @@ onBeforeUnmount(()=>{revision++;clearTimeout(timer);disconnect();});
    <AppSelect label="Исходный FPS" v-model="req.from_fps" :options="fpsValues" :disabled="running||presetTesting" editable/>
    <AppSelect label="Целевой FPS" v-model="req.to_fps" :options="fpsValues" :disabled="running||presetTesting" editable/>
    <button class="secondary icon-button" aria-label="Поменять FPS местами" data-tooltip="Поменять исходный и целевой FPS местами" @click="[req.from_fps,req.to_fps]=[req.to_fps,req.from_fps]"><ArrowUpDown :size="18"/></button></div>
-   <small class="full-field">Автоматически: WAV/W64, FLAC, AC3 и DTS сохраняют подходящий формат;<br/>AAC, E-AC3 и HD-аудио преобразуются в FLAC. FPS можно выбрать из списка или ввести вручную.<br/>Входные форматы: WAV, W64, FLAC, AC3, E-AC3, DTS, AAC, THD / TrueHD, DTS-HD.<br/>Поддержка выходного формата зависит от версии eac3to.</small>
+   <small class="full-field">Автоматически: WAV/W64, FLAC, AC3 и DTS сохраняют подходящий формат, AAC, E-AC3 и HD-аудио преобразуются в FLAC. FPS можно выбрать из списка или ввести вручную.<br/>Входные форматы: WAV, W64, FLAC, AC3, E-AC3, DTS, AAC, THD / TrueHD, DTS-HD. Поддержка выходного формата зависит от версии eac3to.</small>
   </template>
   <SignedDelay v-if="req.kind==='manual_delay'" class="full-field" v-model="req.delay"/>
   <template v-if="req.kind==='edit'">

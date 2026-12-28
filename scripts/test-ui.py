@@ -15,7 +15,7 @@ window.__calls = [];
 window.__requests = [];
 window.__nextDialog = null;
 window.__emit = (event,payload) => window.__TAURI_INTERNALS__.invoke('plugin:event|emit',{event,payload});
-const settings={tools:{eac3to:'C:\\Tools\\eac3to\\eac3to.exe',ffmpeg:'C:\\Tools\\ffmpeg\\bin\\ffmpeg.exe',qaac:'C:\\Tools\\Qaac\\qaac64.exe',mkvmerge:'C:\\Tools\\mkvtoolnix\\mkvmerge.exe',mkvpropedit:'C:\\Tools\\mkvtoolnix\\mkvpropedit.exe'},qaac_quality:91,keep_dialnorm:true};
+const settings={tools:{eac3to:'C:\\Media Tools\\eac3to\\eac3to.exe',ffmpeg:'C:\\Media Tools\\ffmpeg\\bin\\ffmpeg.exe',qaac:'C:\\Media Tools\\Qaac\\qaac64.exe',mkvmerge:'C:\\Media Tools\\mkvtoolnix\\mkvmerge.exe',mkvpropedit:'C:\\Media Tools\\mkvtoolnix\\mkvpropedit.exe'},qaac_quality:91,keep_dialnorm:true};
 mockIPC(async (cmd,args) => {
  window.__calls.push(cmd);
  window.__requests.push({cmd,args});
@@ -29,7 +29,7 @@ mockIPC(async (cmd,args) => {
  if(cmd==='encode_preview')return '-hide_banner -nostdin -n '+(args.request.gpu_decode==='none'?'':'-hwaccel '+args.request.gpu_decode+' ')+'-i <источник> -c:v '+(args.request.preset==='custom'?args.request.custom_codec:args.request.preset.startsWith('hevc')?'hevc_nvenc':'h264_nvenc')+' '+(args.request.preset==='custom'?args.request.custom_args:'-cq '+args.request.cq)+' <результат>.'+args.request.format;
  if(cmd==='test_encode'){await new Promise(r=>setTimeout(r,200));if(args.request.gpu_decode==='cuda')throw new Error('FFmpeg: Cannot load CUDA driver');return 'Проверка на тестовом видео прошла';}
  if(cmd==='tool_versions')return ['3.34','7.1','2.87','92.0','92.0'];
- if(cmd==='open_tool_update')return null;
+ if(cmd==='open_tool_update'||cmd==='open_project_repository')return null;
  if(cmd==='save_settings'||cmd==='open_tool_guide'||cmd==='save_reference'||cmd==='mux_pause')return null;
  if(cmd==='plugin:dialog|save')return window.__nextDialog;
  if(cmd==='mux_list') {
@@ -73,7 +73,7 @@ try:
             with urllib.request.urlopen("http://127.0.0.1:4173",timeout=1):break
         except Exception:time.sleep(.1)
     with sync_playwright() as p:
-        browser=p.chromium.launch(executable_path=os.getenv("CHROMIUM_PATH","/usr/bin/chromium"),headless=True,args=["--no-sandbox"])
+        browser=p.chromium.launch(executable_path=os.getenv("CHROMIUM_PATH","/usr/bin/chromium"),headless=True,args=["--no-sandbox","--disable-background-networking","--disable-component-update","--disable-sync","--disable-breakpad","--disable-crash-reporter","--proxy-server=http://127.0.0.1:9","--proxy-bypass-list=127.0.0.1;localhost"])
         page=browser.new_page(viewport={"width":1920,"height":1080})
         errors=[];page.on("pageerror",lambda error: errors.append(str(error)))
         page.add_init_script(init+"\nlocalStorage.setItem('dub-tab-motion','off');")
@@ -95,7 +95,7 @@ try:
         assert page.locator(".sidebar .chevron").count()==0
         expect(page.locator("#root")).to_have_attribute("placeholder",r"D:\Audio\Release")
         expect(page.locator(".operation-help")).to_contain_text("Разложите файлы")
-        names=page.locator(".sidebar .nav:not(.github-link)").all_inner_texts()
+        names=page.locator(".sidebar .nav:not(.github-link):not(.sidebar-version)").all_inner_texts()
         assert names==["Пакетная задержка","Другие операции","FPS аудио","Метаданные","Переименование","Звуковые дорожки","Кодирование аудио","Кодирование видео","MKV Merge","Audio Sync","Настройки"],names
         for name in names[1:-1]:
             page.locator(".sidebar").get_by_role("button",name=name,exact=True).click()
@@ -295,7 +295,7 @@ try:
         page.get_by_role("button",name="Проверить пути",exact=True).click()
         expect(page.locator(".check-feedback.error")).to_contain_text("Test IPC error")
         page.evaluate("window.__checkMode='ok'")
-        page.locator("#qaac").fill(r"C:\Tools\Qaac\qaac64.exe")
+        page.locator("#qaac").fill(r"C:\Media Tools\Qaac\qaac64.exe")
         page.get_by_role("button",name="Сохранить настройки",exact=True).click()
         expect(page.locator(".save")).to_contain_text("Настройки сохранены")
         expect(page.locator(".check-feedback.success")).to_contain_text("все 5")
@@ -633,7 +633,7 @@ try:
                 mt(tabname)
                 assert page.evaluate("document.documentElement.scrollWidth<=innerWidth"),(width,tabname)
         nav("Настройки")
-        page.get_by_label("Показывать журналы выполнения во всех инструментах").check()
+        page.get_by_role("switch",name="Показывать журналы выполнения во всех инструментах").click()
         nav("Пакетная задержка")
         expect(page.locator(".panel.log")).to_be_visible()
         nav("Кодирование аудио")
@@ -644,7 +644,7 @@ try:
         page.get_by_role("button",name="Очистить",exact=True).click()
         expect(page.locator("#mux-dest")).to_be_enabled()
         nav("Настройки")
-        page.get_by_label("Показывать журналы выполнения во всех инструментах").uncheck()
+        page.get_by_role("switch",name="Показывать журналы выполнения во всех инструментах").click()
         # The saved profile is offered on a fresh launch; choosing it restores the destination.
         page.reload()
         expect(page.locator("h1")).to_have_text("Главная")

@@ -4,7 +4,7 @@ import {computed,ref,reactive,watch,onMounted,onBeforeUnmount,onDeactivated,next
 import {invoke} from '@tauri-apps/api/core';
 import {listen,type UnlistenFn} from '@tauri-apps/api/event';
 import {open,save} from '@tauri-apps/plugin-dialog';
-import {Film,Music,Subtitles,BookOpen,Paperclip,Settings,FolderOpen,Files,Plus,X,ArrowUp,ArrowDown,ChevronsUp,ChevronsDown,Layers,RefreshCw,Play,Pause,Square,Download,Info,Trash2} from 'lucide-vue-next';
+import {Film,Music,Subtitles,BookOpen,Paperclip,Settings,FolderOpen,Files,Plus,X,ArrowUp,ArrowDown,ChevronsUp,ChevronsDown,Layers,RefreshCw,Play,Pause,Square,Download,Info,Trash2,LoaderCircle,AlertCircle} from 'lucide-vue-next';
 import AppSelect from './AppSelect.vue';
 import SignedDelay from './SignedDelay.vue';
 import OperationHelp from './OperationHelp.vue';
@@ -105,7 +105,10 @@ const trackLanguages=computed(()=>favoriteOptions(tab.value==='audio'?sessionPro
 const customFPS=ref(false),customVideoLanguage=ref(false);
 const fpsChoice=computed(()=>customFPS.value?'custom':req.fps);
 function chooseFPS(v:string){customFPS.value=v==='custom';req.fps=customFPS.value?(req.fps||'24'):v;}
-const metadata=ref<Record<string,Track[]>>({}),metadataLoading=ref(false),metadataError=ref('');let metadataGeneration=0;
+type VideoInfo={tracks:Track[];attachments:string[];details:unknown};
+const metadata=ref<Record<string,Track[]>>({}),metadataLoading=ref(false),metadataError=ref('');
+const metadataDetails=new Map<string,VideoInfo>(),metadataFailures=ref<Record<string,string>>({});
+let metadataGeneration=0;
 const sourceTracks=computed(()=>req.videos.flatMap(v=>metadata.value[v.path]??[]));
 const positionOptions=computed(()=>[{value:'0',label:'В конец'},{value:'1',label:'Первым'},...Array.from({length:Math.max(6,req.groups.length+2,...req.videos.map(v=>(metadata.value[v.path]??[]).filter(t=>tab.value==='mux'?t.type==='audio'||t.type==='subtitles':t.type===tab.value).length))},(_,i)=>({value:String(i+2),label:'После '+(i+1)+'-й (позиция '+(i+2)+')'}))]);
 const nameToken=(n:string)=>'name:'+Array.from(new TextEncoder().encode(n),b=>b.toString(16).padStart(2,'0')).join('');
@@ -122,19 +125,35 @@ const subtitleKeep=computed({get:()=>req.remove_subtitles?'__discard__':req.subt
 function changeDefault(kind:'audio'|'subtitle',value:string){req[`${kind}_default`]=value;req[`${kind}_forced`]='';}
 
 async function loadMetadata(){
- const generation=++metadataGeneration;metadataLoading.value=true;metadataError.value='';
- const paths=req.videos.map(v=>v.path), results:Record<string,Track[]>={};
- try{for(let i=0;i<paths.length;i+=4){await Promise.all(paths.slice(i,i+4).map(async path=>{const data=await invoke<{tracks:Track[]}>('mux_inspect',{path,settings:effectiveSettings.value});results[path]=data.tracks;}));if(generation!==metadataGeneration)return;}
- if(generation!==metadataGeneration)return;metadata.value=results;
- // Remove filters that no longer correspond to loaded source tracks. Never turn an unavailable selection into discard-all.
- for(const kind of ['audio','subtitle'] as const){const valid=new Set(sourceOptions(kind==='audio'?'audio':'subtitles').map(o=>o.value));for(const suffix of ['keep','default','forced'] as const){const key=kind+'_'+suffix as 'audio_keep'|'audio_default'|'audio_forced'|'subtitle_keep'|'subtitle_default'|'subtitle_forced';req[key]=req[key].split(',').filter(v=>valid.has(v)).join(',');}}
- }catch(e){if(generation===metadataGeneration){metadata.value={};metadataError.value='Не удалось прочитать дорожки: '+String(e);}}finally{if(generation===metadataGeneration)metadataLoading.value=false;}
+ const generation=++metadataGeneration;metadataLoading.value=true;metadataError.value='';metadataFailures.value={};metadata.value={};metadataDetails.clear();
+ const paths=req.videos.map(v=>v.path),settings=JSON.parse(JSON.stringify(effectiveSettings.value));
+ try{
+  // Bounded concurrent inspection: each result is committed as soon as it arrives.
+  let index=0;
+  async function worker(){
+   while(generation===metadataGeneration&&index<paths.length){
+    const path=paths[index++]!;
+    if(!req.videos.some(v=>v.path===path))continue;
+    try{
+     const data=await invoke<VideoInfo>('mux_inspect',{path,settings});
+     if(generation!==metadataGeneration||!req.videos.some(v=>v.path===path))continue;
+     metadataDetails.set(path,data);metadata.value[path]=data.tracks;
+    }catch(e){if(generation===metadataGeneration&&req.videos.some(v=>v.path===path))metadataFailures.value[path]=String(e);}
+   }
+  }
+  await Promise.all(Array.from({length:Math.min(4,paths.length)},()=>worker()));
+  if(generation!==metadataGeneration)return;
+  metadataError.value=Object.keys(metadataFailures.value).length?'Не удалось прочитать дорожки некоторых видео. Проверьте проблемные файлы или обновите список.':'';
+  if(!metadataError.value){
+   for(const kind of ['audio','subtitle'] as const){const valid=new Set(sourceOptions(kind==='audio'?'audio':'subtitles').map(o=>o.value));for(const suffix of ['keep','default','forced'] as const){const key=kind+'_'+suffix as 'audio_keep'|'audio_default'|'audio_forced'|'subtitle_keep'|'subtitle_default'|'subtitle_forced';req[key]=req[key].split(',').filter(v=>valid.has(v)).join(',');}}
+  }
+ }finally{if(generation===metadataGeneration)metadataLoading.value=false;}
 }
 let preserveQueue=false;
 function clearAllJobs(){queuedSettings.value=null;queuedRequest.value=null;jobs.value=[];selected.value=[];events.value={};jobPercent.value={};queueIndex.value=-1;progress.value=total.value=0;}
 watch(req,()=>{if(!busy.value&&!preserveQueue){queuedSettings.value=null;queuedRequest.value=null;jobs.value=[];selected.value=[];events.value={};jobPercent.value={};queueIndex.value=-1;progress.value=total.value=0;}},{deep:true});
 watch([tab,groupIndex],()=>{matchSelection.value=-1;});
-function selectTab(id:string){if(tab.value===id){cancelTabMotion();return;}changeWithMotion(()=>{info.value=null;showOld.value=false;tab.value=id;groupIndex.value=0;if(id==='mux'&&!queueLocked.value&&req.videos.some(v=>!metadata.value[v.path]))void loadMetadata();});}
+function selectTab(id:string){if(tab.value===id){cancelTabMotion();return;}changeWithMotion(()=>{info.value=null;showOld.value=false;tab.value=id;groupIndex.value=0;if(id==='mux'&&!queueLocked.value&&!metadataLoading.value&&req.videos.some(v=>!metadata.value[v.path]))void loadMetadata();});}
 function selectAttachmentView(id:'shared'|'individual'){if(attachmentView.value!==id)changeWithMotion(()=>attachmentView.value=id);else cancelTabMotion();}
 function addGroup(){const g=group(tab.value);g.extensionFilter=sessionProfile.value.formats[tab.value]??'';g.sourcePath=sessionProfile.value.dirs[tab.value]??'';g.options.language=(tab.value==='audio'?sessionProfile.value.audioLanguage:sessionProfile.value.subtitleLanguage).replace(/^und$/,'');req.groups.push(g);groupIndex.value=activeGroups.value.length-1;notice.value='Создана новая группа дорожек';}
 function deleteGroup(){const g=activeGroup.value;if(!g)return;notice.value='';const i=req.groups.indexOf(g);req.groups.splice(i,1);if(!req.groups.some(x=>x.kind===tab.value)){addGroup();notice.value='Группа очищена';}else{notice.value='Группа удалена';}groupIndex.value=Math.max(0,groupIndex.value-1);}
@@ -142,11 +161,11 @@ function name(path:string|null|undefined){return path?.split(/[\\/]/).pop()??'�
 function rowCount(){return Math.max(req.videos.length,matchFiles.value.length)}
 function swap<T>(list:T[],a:number,b:number){if(a<0||b<0||a>=list.length||b>=list.length)return;[list[a],list[b]]=[list[b]!,list[a]!];}
 function moveVideo(step:number){if(queueLocked.value||loading.value||busy.value)return;const i=videoSelection.value,j=i+step;if(i<0||j<0||j>=req.videos.length)return;swap(req.videos,i,j);videoSelection.value=j;info.value=null;showOld.value=false;}
-function removeVideo(i:number){if(queueLocked.value||loading.value||busy.value)return;req.videos.splice(i,1);req.chapters.splice(i,1);for(const g of req.groups){g.files.splice(i,1);g.overrides.splice(i,1);}videoSelection.value=-1;info.value=null;showOld.value=false;}
+function removeVideo(i:number){if(queueLocked.value||loading.value||busy.value)return;const path=req.videos[i]?.path;if(path){delete metadata.value[path];delete metadataFailures.value[path];metadataDetails.delete(path);if(!Object.keys(metadataFailures.value).length)metadataError.value='';}req.videos.splice(i,1);req.chapters.splice(i,1);for(const g of req.groups){g.files.splice(i,1);g.overrides.splice(i,1);}videoSelection.value=-1;info.value=null;showOld.value=false;}
 function moveMatch(step:number){if(queueLocked.value||loading.value||busy.value)return;const i=matchSelection.value,j=i+step;const files=matchFiles.value;if(i<0||j<0||j>=rowCount())return;while(files.length<rowCount())files.push(null);swap(files,i,j);if(activeGroup.value){const overrides=activeGroup.value.overrides;while(overrides.length<files.length)overrides.push(null);swap(overrides,i,j);}matchSelection.value=j;}
 function moveMatchEdge(end:boolean){if(queueLocked.value||loading.value||busy.value)return;const i=matchSelection.value,n=rowCount(),j=end?n-1:0;if(i<0||i===j||n<2)return;const files=matchFiles.value;while(files.length<n)files.push(null);const [file]=files.splice(i,1);files.splice(j,0,file??null);if(activeGroup.value){const list=activeGroup.value.overrides;while(list.length<n)list.push(null);const [o]=list.splice(i,1);list.splice(j,0,o??null);}matchSelection.value=j;}
 function removeMatch(i:number){if(queueLocked.value||loading.value||busy.value||i<0||!matchFiles.value[i])return;matchFiles.value[i]=null;if(activeGroup.value)activeGroup.value.overrides[i]=null;}
-function clearCurrent(){if(tab.value==='video'){metadata.value={};req.videos=[];req.chapters=[];for(const g of req.groups){g.files=[];g.overrides=[];}videoSelection.value=-1;info.value=null;showOld.value=false;}else if(tab.value==='attachment'){attachFiles.value.splice(0);}else{matchFiles.value.splice(0);if(activeGroup.value)activeGroup.value.overrides=[];}currentSource.value='';}
+function clearCurrent(){if(tab.value==='video'){++metadataGeneration;metadataLoading.value=false;metadata.value={};metadataFailures.value={};metadataDetails.clear();metadataError.value='';req.videos=[];req.chapters=[];for(const g of req.groups){g.files=[];g.overrides=[];}videoSelection.value=-1;info.value=null;showOld.value=false;}else if(tab.value==='attachment'){attachFiles.value.splice(0);}else{matchFiles.value.splice(0);if(activeGroup.value)activeGroup.value.overrides=[];}currentSource.value='';}
 function assign(paths:string[],append=false){
  if(tab.value==='video'){const vs=append?[...req.videos]:[];for(const path of paths)if(!vs.some(v=>v.path===path))vs.push({path,edits:[]});if(!append){req.chapters=[];for(const g of req.groups){g.files=[];g.overrides=[];}}req.videos=vs;info.value=null;showOld.value=false;}
  else if(tab.value==='attachment'){const target=attachFiles.value;if(!append)target.splice(0);for(const p of paths)if(!target.includes(p))target.push(p);}
@@ -160,13 +179,28 @@ async function loadPath(paths:string[],append=false){
   const result:string[]=[];
   for(const path of paths)result.push(...await invoke<string[]>('mux_list',{path,kind:tab.value,filter:currentFilter.value}));
   if(!result.length)throw Error('Нет подходящих файлов');
-  assign([...new Set(result)],append);currentSource.value=paths.length===1?paths[0]!:paths.join(' ; ');if(tab.value==='video')await loadMetadata();
+  assign([...new Set(result)],append);currentSource.value=paths.length===1?paths[0]!:paths.join(' ; ');if(tab.value==='video')void loadMetadata();
  }catch(e){error.value=String(e)}finally{loading.value=false;}
 }
 async function choose(directory:boolean){try{const p=await open({directory,multiple:!directory,defaultPath:currentSource.value&&!currentSource.value.includes(' ; ')?currentSource.value:undefined});if(p)await loadPath(Array.isArray(p)?p:[p],!directory);}catch(e){error.value=String(e)}}
 async function chooseDestination(){try{const p=await open({directory:true,multiple:false,defaultPath:req.destination||undefined});if(typeof p==='string')req.destination=p;}catch(e){error.value=String(e)}}
 async function chooseMatch(i:number){try{const p=await open({multiple:false});if(typeof p==='string'){const r=await invoke<string[]>('mux_list',{path:p,kind:tab.value,filter:currentFilter.value});if(!r.length)throw Error('Формат не поддерживается');matchFiles.value[i]=r[0]!;if(activeGroup.value)activeGroup.value.overrides[i]=null;}}catch(e){error.value=String(e)}}
-async function inspectVideo(i:number,edit=false){if(i<0||loading.value)return;loading.value=true;error.value='';try{info.value=await invoke('mux_inspect',{path:req.videos[i]!.path,settings:effectiveSettings.value});infoIndex.value=i;showDetails.value=false;showOld.value=edit;if(edit&&req.videos[i]!.edits.length===0)req.videos[i]!.edits=info.value!.tracks.map(t=>({id:t.id,keep:true,name:t.name,language:t.language,default:t.default,forced:t.forced,commentary:t.commentary}));}catch(e){error.value=String(e)}finally{loading.value=false;}}
+async function inspectVideo(i:number,edit=false){
+ if(i<0||loading.value)return;
+ const video=req.videos[i];if(!video)return;
+ const cached=metadataDetails.get(video.path);
+ if(!cached&&metadataLoading.value&&!metadataFailures.value[video.path])return;
+ error.value='';
+ try{
+  const data=cached??await invoke<VideoInfo>('mux_inspect',{path:video.path,settings:effectiveSettings.value});
+  if(req.videos[i]?.path!==video.path||tab.value!=='video')return;
+  metadataDetails.set(video.path,data);metadata.value[video.path]=data.tracks;delete metadataFailures.value[video.path];
+  if(!Object.keys(metadataFailures.value).length)metadataError.value='';
+  info.value=data;infoIndex.value=i;showDetails.value=false;showOld.value=edit;
+  if(edit&&video.edits.length===0)video.edits=data.tracks.map(t=>({id:t.id,keep:true,name:t.name,language:t.language,default:t.default,forced:t.forced,commentary:t.commentary}));
+ }catch(e){error.value=String(e);}
+}
+
 let infoFocus:HTMLElement|null=null;
 watch(info,async value=>{if(value){infoFocus=document.activeElement as HTMLElement;await nextTick();document.querySelector<HTMLElement>('.video-info-dialog button[aria-label="Закрыть информацию о видео"]')?.focus();}else{await nextTick();if(infoFocus?.isConnected)infoFocus.focus();infoFocus=null;}});
 function infoModalKey(e:KeyboardEvent){if(e.key==='Escape'){e.preventDefault();info.value=null;showOld.value=false;}if(e.key==='Tab'){const els=[...document.querySelectorAll<HTMLElement>('.video-info-dialog button:not(:disabled),.video-info-dialog input:not(:disabled)')];if(e.shiftKey&&document.activeElement===els[0]){e.preventDefault();els.at(-1)?.focus();}else if(!e.shiftKey&&document.activeElement===els.at(-1)){e.preventDefault();els[0]?.focus();}}}
@@ -235,7 +269,7 @@ defineExpose({setSources:(paths:string[])=>tab.value==='attachment'&&individualV
    <div v-if="tab!=='attachment'||!individualView" class="mux-source-layout" :class="{grouped:activeGroup}">
     <div v-if="activeGroup" class="mux-groupbar"><AppSelect :label="'Группа дорожек: ('+activeGroups.length+')'" class="mux-flex" :model-value="String(groupIndex)" :options="groupOptions" @update:model-value="pickGroup"/><button class="secondary icon-button" data-tooltip="Удалить группу" aria-label="Удалить группу" @click="deleteGroup"><Trash2 :size="17"/></button></div>
     <div class="mux-source-field">   <label :for="'mux-source-'+tab">Источник {{tab==='video'?'видео':tab==='audio'?'аудио':tab==='subtitles'?'субтитров':tab==='chapters'?'глав':attachmentExpert?'общих вложений':'вложений'}}</label>
-   <div class="source-row"><input :id="'mux-source-'+tab" v-model="currentSource" placeholder="Путь к папке или файлу" @keydown.enter.prevent="loadPath(currentSource.split(' ; ').map(p=>p.trim()).filter(Boolean))"/><button class="secondary" @click="choose(true)"><FolderOpen :size="17"/> Папка</button><button class="secondary" @click="choose(false)"><Files :size="17"/> Файлы</button><button class="secondary icon-button" data-tooltip="Загрузить по пути" aria-label="Загрузить по пути" @click="loadPath(currentSource.split(' ; ').map(p=>p.trim()).filter(Boolean))"><RefreshCw :size="17" :class="{spinning:loading}"/></button><button class="secondary icon-button" data-tooltip="Очистить список" aria-label="Очистить список" @click="clearCurrent"><X :size="17"/></button></div>
+   <div class="source-row"><input :id="'mux-source-'+tab" v-model="currentSource" placeholder="Путь к папке или файлу" @keydown.enter.prevent="loadPath(currentSource.split(' ; ').map(p=>p.trim()).filter(Boolean))"/><button class="secondary" @click="choose(true)"><FolderOpen :size="17"/> Папка</button><button class="secondary" @click="choose(false)"><Files :size="17"/> Файлы</button><button class="secondary icon-button" data-tooltip="Загрузить по пути" aria-label="Загрузить по пути" @click="loadPath(currentSource.split(' ; ').map(p=>p.trim()).filter(Boolean))"><RefreshCw :size="17" :class="{spinning:loading||(tab==='video'&&metadataLoading)}"/></button><button class="secondary icon-button" data-tooltip="Очистить список" aria-label="Очистить список" @click="clearCurrent"><X :size="17"/></button></div>
     </div>
    </div>
    <template v-if="tab==='video'">
@@ -256,8 +290,8 @@ defineExpose({setSources:(paths:string[])=>tab.value==='attachment'&&individualV
   </section>
   <template v-if="tab==='video'">
    <section class="panel mux-table">
-    <div class="section-head"><h2>Видео · {{req.videos.length}}</h2><span class="spacer"/><button class="secondary icon-button" data-tooltip="Выше" aria-label="Видео выше" :disabled="videoSelection<=0" @click="moveVideo(-1)"><ArrowUp :size="17"/></button><button class="secondary icon-button" data-tooltip="Ниже" aria-label="Видео ниже" :disabled="videoSelection<0||videoSelection>=req.videos.length-1" @click="moveVideo(1)"><ArrowDown :size="17"/></button><button class="secondary" :disabled="videoSelection<0" @click="inspectVideo(videoSelection,true)">Изменить исходные дорожки</button></div>
-    <div class="table-wrap mux-scroll mux-video-scroll"><table><thead><tr><th>№</th><th>Видео</th><th>Дорожки</th><th>Удалить</th></tr></thead><tbody><tr v-for="(v,i) in req.videos" :key="v.path" :class="{chosen:videoSelection===i}" @click="videoSelection=i" @keydown.ctrl.up.prevent="moveVideo(-1)" @keydown.ctrl.down.prevent="moveVideo(1)" :tabindex="queueLocked?-1:0"><td>{{i+1}}</td><td class="filename"><strong :data-tooltip="v.path">{{name(v.path)}}</strong><small>{{v.path}}</small></td><td><button class="ghost mux-video-info" :aria-label="'Инфо о видео '+name(v.path)" @click.stop="inspectVideo(i)"><Info :size="18"/> Инфо</button></td><td><button class="ghost" :aria-label="'Удалить '+name(v.path)" @click.stop="removeVideo(i)"><X :size="17"/></button></td></tr></tbody></table><div v-if="!req.videos.length" class="empty"><Film :size="30"/><strong>Добавьте видео</strong></div></div>
+    <div class="section-head"><h2>Видео · {{req.videos.length}}</h2><span class="spacer"/><button class="secondary icon-button" data-tooltip="Выше" aria-label="Видео выше" :disabled="videoSelection<=0" @click="moveVideo(-1)"><ArrowUp :size="17"/></button><button class="secondary icon-button" data-tooltip="Ниже" aria-label="Видео ниже" :disabled="videoSelection<0||videoSelection>=req.videos.length-1" @click="moveVideo(1)"><ArrowDown :size="17"/></button><button class="secondary" :disabled="videoSelection<0||!metadata[req.videos[videoSelection]?.path||'']" @click="inspectVideo(videoSelection,true)">Изменить исходные дорожки</button></div>
+    <div class="table-wrap mux-scroll mux-video-scroll"><table><thead><tr><th>№</th><th>Видео</th><th>Дорожки</th><th>Удалить</th></tr></thead><tbody><tr v-for="(v,i) in req.videos" :key="v.path" :class="{chosen:videoSelection===i}" @click="videoSelection=i" @keydown.ctrl.up.prevent="moveVideo(-1)" @keydown.ctrl.down.prevent="moveVideo(1)" :tabindex="queueLocked?-1:0"><td>{{i+1}}</td><td class="filename"><strong :data-tooltip="v.path">{{name(v.path)}}</strong><small>{{v.path}}</small></td><td><span v-if="metadataLoading&&!metadata[v.path]&&!metadataFailures[v.path]" class="mux-meta-status muted" role="status"><LoaderCircle :size="17" class="spinning"/> Чтение…</span><button v-else-if="metadataFailures[v.path]" class="ghost mux-video-info mux-meta-error" :data-tooltip="metadataFailures[v.path]" @click.stop="inspectVideo(i)"><AlertCircle :size="17"/> Повторить</button><button v-else class="ghost mux-video-info" :aria-label="'Инфо о видео '+name(v.path)" @click.stop="inspectVideo(i)"><Info :size="18"/> Инфо <span v-if="metadata[v.path]" class="muted">{{metadata[v.path]?.length}}</span></button></td><td><button class="ghost" :aria-label="'Удалить '+name(v.path)" @click.stop="removeVideo(i)"><X :size="17"/></button></td></tr></tbody></table><div v-if="!req.videos.length" class="empty"><Film :size="30"/><strong>Добавьте видео</strong></div></div>
    </section>
 
   </template>

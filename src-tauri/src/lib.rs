@@ -78,6 +78,11 @@ async fn tool_versions(settings: Settings) -> Result<[Option<String>; 5], String
 }
 
 #[tauri::command]
+fn open_project_repository() -> Result<(), String> {
+    guides::open_project_repository()
+}
+
+#[tauri::command]
 fn open_tool_update(tool: String) -> Result<(), String> {
     guides::open_update(&tool)
 }
@@ -503,6 +508,7 @@ pub fn run() {
             check_tools,
             tool_versions,
             open_tool_update,
+            open_project_repository,
             scan_folders,
             run_tasks,
             cancel_tasks,

@@ -1,0 +1,223 @@
+<script setup lang="ts">
+import {computed,reactive,ref,onBeforeUnmount,onDeactivated,nextTick} from 'vue';
+import {invoke} from '@tauri-apps/api/core';
+import {listen,type UnlistenFn} from '@tauri-apps/api/event';
+import {open} from '@tauri-apps/plugin-dialog';
+import {ArrowDown,ArrowUp,ChevronsUp,ChevronsDown,Eye,Copy,FileAudio,Files,FolderOpen,ListChecks,LoaderCircle,RefreshCw,Search,Square,Trash2,X} from 'lucide-vue-next';
+import AudioSyncResult from './AudioSyncResult.vue';
+import type {Report,SyncSettings} from './audioSyncTypes';
+import AppSelect from './AppSelect.vue';
+import OperationHelp from './OperationHelp.vue';
+import {changeWithMotion,cancelTabMotion} from './tabMotion';
+import {fileName,proposeMatches,episodeIdentity} from './syncMatching';
+type Side='reference'|'target';
+type Stream={index:number;label:string};
+type Entry={path:string;stream:string;streams:Stream[];loading:boolean;error:string};
+type Job={id:string;reference:string;target:string;referenceStream:number;targetStream:number;targetStreamCount:number;selected:boolean;state:'waiting'|'running'|'done'|'error'|'cancelled';percent:number;stage:string;error:string;report:Report|null};
+const props=defineProps<{settings:SyncSettings;ready:boolean}>();
+const emit=defineEmits<{busy:[boolean];transfer:[number]}>();
+const sides=[{key:'reference' as const,label:'Оригиналы'},{key:'target' as const,label:'Сравниваемые дорожки'}];
+const entries=reactive<Record<Side,Entry[]>>({reference:[],target:[]});
+const sources=reactive({reference:'',target:''}),lastPaths=reactive({reference:'',target:''});
+const loading=reactive({reference:false,target:false});
+const slots=reactive<Record<Side,(string|null)[]>>({reference:[],target:[]});
+const selectedSlot=ref<{side:Side;index:number}|null>(null),manualLayout=ref(false);
+const tab=ref<'matching'|'verify'>('matching'),jobs=ref<Job[]>([]),busy=ref(false),stopping=ref(false),error=ref(''),copied=ref(false),activeSide=ref<Side>('reference');
+let disposed=false,unlisten:UnlistenFn|undefined,copyTimer:ReturnType<typeof setTimeout>|undefined;
+const detailJob=ref<Job|null>(null),detailDialog=ref<HTMLDialogElement|null>(null);
+let returnFocus:HTMLElement|null=null;
+async function showDetails(job:Job){
+ if(!job.report||job.state!=='done')return;
+ returnFocus=document.activeElement as HTMLElement;
+ detailJob.value=job;
+ await nextTick();
+ if(detailDialog.value&&!detailDialog.value.open){detailDialog.value.showModal();detailDialog.value.scrollTop=0;}
+}
+function closeDetails(){detailDialog.value?.close();}
+function backdropClick(event:MouseEvent){
+ const rect=detailDialog.value?.getBoundingClientRect();
+ if(rect&&(event.clientX<rect.left||event.clientX>rect.right||event.clientY<rect.top||event.clientY>rect.bottom))closeDetails();
+}
+function onDetailsClosed(){detailJob.value=null;if(returnFocus?.isConnected)returnFocus.focus();returnFocus=null;}
+function transferDetail(delay:number){if(busy.value)return;closeDetails();emit('transfer',delay);}
+onDeactivated(()=>{closeDetails();detailJob.value=null;});
+const anyLoading=computed(()=>loading.reference||loading.target);
+const canAcceptDrop=computed(()=>!busy.value&&!anyLoading.value&&tab.value==='matching');
+const entryMaps=computed(()=>({reference:new Map(entries.reference.map(e=>[e.path,e])),target:new Map(entries.target.map(e=>[e.path,e]))}));
+function entryAt(side:Side,i:number){return entryMaps.value[side].get(slots[side][i]||'');}
+const rowCount=computed(()=>Math.max(slots.reference.length,slots.target.length));
+const selectedEntry=computed(()=>selectedSlot.value?entryAt(selectedSlot.value.side,selectedSlot.value.index):undefined);
+const readyPairs=computed(()=>Array.from({length:rowCount.value},(_,i)=>{const a=entryAt('reference',i),b=entryAt('target',i);return a&&b&&a.path!==b.path&&valid(a)&&valid(b)?[{a,b}]:[];}).flat());
+function conflict(i:number){const a=entryAt('reference',i),b=entryAt('target',i);if(!a||!b)return false;const x=episodeIdentity(a.path),y=episodeIdentity(b.path);return !!x&&!!y&&(x.episode!==y.episode||x.season!==null&&y.season!==null&&x.season!==y.season);}
+const selectedCount=computed(()=>jobs.value.filter(j=>j.selected).length);
+const completed=computed(()=>jobs.value.filter(j=>j.state==='done').length);
+const overall=computed(()=>jobs.value.length?Math.round(jobs.value.reduce((sum,j)=>sum+j.percent,0)/jobs.value.length):0);
+function valid(e:Entry){return !e.loading&&!e.error&&e.streams.some(s=>String(s.index)===e.stream);}
+function invalidate(){jobs.value=[];copied.value=false;}
+function padSlots(){const n=rowCount.value;for(const {key} of sides)while(slots[key].length<n)slots[key].push(null);}
+function compactSlots(){padSlots();for(let i=rowCount.value-1;i>=0;i--)if(!slots.reference[i]&&!slots.target[i]){slots.reference.splice(i,1);slots.target.splice(i,1);}}
+function autoMatch(){
+ const ordered=(side:Side)=>[...new Set([...slots[side].filter((p):p is string=>p!==null&&entryMaps.value[side].has(p)),...entries[side].map(e=>e.path)])];
+ const originals=ordered('reference'),targets=ordered('target');
+ if(!originals.length){slots.reference=[];slots.target=targets;}
+ else{const pairs=proposeMatches(originals,targets),used=new Set(Object.values(pairs));slots.reference=originals;slots.target=originals.map(a=>pairs[a]??null).concat(targets.filter(b=>!used.has(b)));}
+ padSlots();manualLayout.value=false;selectedSlot.value=null;invalidate();
+}
+function addToLayout(side:Side,added:Entry[],replace:boolean){
+ if(replace)slots[side]=[];
+ if(replace||!manualLayout.value){autoMatch();return;}
+ padSlots();const other=side==='reference'?'target':'reference';
+ const vacant=slots[other].filter((p,i):p is string=>p!==null&&!slots[side][i]);
+ const pairs=proposeMatches(added.map(e=>e.path),vacant);
+ for(const e of added){const paired=pairs[e.path],i=paired?slots[other].indexOf(paired):-1;if(i>=0)slots[side][i]=e.path;else{slots[side].push(e.path);slots[other].push(null);}}invalidate();
+}
+function selectSlot(side:Side,index:number){selectedSlot.value={side,index};activeSide.value=side;}
+function moveSelected(step:number,edge=false){
+ const current=selectedSlot.value;if(!current||anyLoading.value||busy.value||!selectedEntry.value)return;
+ const i=current.index,j=edge?(step<0?0:rowCount.value-1):i+step;if(j<0||j>=rowCount.value||j===i)return;
+ padSlots();const list=slots[current.side];if(edge){const [value]=list.splice(i,1);list.splice(j,0,value??null);}else [list[i],list[j]]=[list[j]??null,list[i]??null];
+ while(rowCount.value>0&&!slots.reference[rowCount.value-1]&&!slots.target[rowCount.value-1]){slots.reference.pop();slots.target.pop();}
+ selectedSlot.value={side:current.side,index:j};manualLayout.value=true;invalidate();
+}
+function removeSelected(){
+ const current=selectedSlot.value,e=selectedEntry.value;if(!current||!e||busy.value||anyLoading.value)return;
+ entries[current.side]=entries[current.side].filter(v=>v.path!==e.path);slots[current.side][current.index]=null;selectedSlot.value=null;manualLayout.value=true;compactSlots();invalidate();
+}
+function selectTab(value:'matching'|'verify'){if(busy.value)return;if(tab.value===value){cancelTabMotion();return;}changeWithMotion(()=>{tab.value=value;if(value==='verify'&&!jobs.value.length)makeQueue();});}
+function parentFolder(path:string){return path.slice(0,Math.max(path.lastIndexOf('\\'),path.lastIndexOf('/'))+1)||path;}
+async function load(side:Side,paths:string[],replace=false){
+ if(!paths.length||busy.value||loading[side])return;
+ activeSide.value=side;loading[side]=true;error.value='';
+ try{
+  const found:string[]=[];
+  for(const path of paths)found.push(...await invoke<string[]>('mux_list',{path,kind:'sync',filter:''}));
+  if(disposed)return;
+  if(!found.length)throw Error('Нет подходящих аудио- или видеофайлов.');
+  if(replace)entries[side]=[];
+  const added=[...new Set(found)].filter(path=>!entries[side].some(e=>e.path===path)).map(path=>reactive<Entry>({path,stream:'',streams:[],loading:true,error:''}));
+  entries[side].push(...added);sources[side]=paths.join(' ; ');lastPaths[side]=parentFolder(found[0]!);addToLayout(side,added,replace);
+  for(const e of added){
+   if(disposed)break;
+   try{e.streams=await invoke<Stream[]>('audio_sync_streams',{path:e.path,settings:props.settings});e.stream=String(e.streams[0]?.index??'');if(!e.streams.length)e.error='Нет аудиодорожек';}
+   catch(err){e.error=String(err);}finally{e.loading=false;}
+  }
+ }catch(err){error.value=String(err);}finally{loading[side]=false;}
+}
+async function choose(side:Side,directory:boolean){if(busy.value||loading[side])return;try{const paths=await open({directory,multiple:!directory,defaultPath:lastPaths[side]||undefined});if(paths)await load(side,Array.isArray(paths)?paths:[paths],directory);}catch(e){error.value=String(e);}}
+function setSources(paths:string[]){if(!canAcceptDrop.value)return;void load(activeSide.value,paths);}
+function clearSide(side:Side){if(busy.value||anyLoading.value)return;entries[side]=[];sources[side]='';autoMatch();}
+function clearAll(){if(busy.value||anyLoading.value)return;clearSide('reference');clearSide('target');error.value='';}
+function makeQueue(){
+ if(busy.value||anyLoading.value)return;
+ jobs.value=readyPairs.value.map(({a,b})=>({id:a.path,reference:a.path,target:b.path,referenceStream:Number(a.stream),targetStream:Number(b.stream),targetStreamCount:b.streams.length,selected:true,state:'waiting',percent:0,stage:'',error:'',report:null}));
+}
+function toggleAll(){const value=selectedCount.value!==jobs.value.length;for(const j of jobs.value)j.selected=value;}
+function status(j:Job){if(j.state==='waiting')return 'Ожидание';if(j.state==='running')return 'Анализ';if(j.state==='cancelled')return 'Отменено';if(j.state==='error')return 'Ошибка';if(j.report?.status==='drift'&&j.report.delay_ms!==null)return 'Изменение скорости';if(j.report?.status==='constant'&&j.report.delay_ms!==null)return 'Постоянный сдвиг';if(j.report?.provisional_delay_ms!=null)return 'Предварительный';return j.report?.status==='variable'?'Непостоянный сдвиг':'Не подтверждён';}
+function signed(n:number){return (n>0?'+':n<0?'−':'')+Math.abs(n).toLocaleString('ru-RU');}
+function delay(j:Job){const r=j.report;if(!r)return '—';if(r.delay_ms!==null)return signed(r.delay_ms)+' мс';return r.provisional_delay_ms!=null?'≈ '+signed(r.provisional_delay_ms)+' мс':'—';}
+function correlation(j:Job){return j.report?Math.round(Math.max(0,Math.min(1,j.report.score))*100)+'%':'—';}
+async function run(){
+ if(busy.value||!props.ready||!selectedCount.value)return;
+ busy.value=true;stopping.value=false;error.value='';emit('busy',true);let current:Job|undefined;
+ try{
+  unlisten=await listen<{percent:number;stage:string}>('audio-sync-progress',e=>{if(current?.state==='running'){current.percent=Math.max(0,Math.min(100,e.payload.percent));current.stage=e.payload.stage;}});
+  for(const j of jobs.value.filter(j=>j.selected)){
+   if(stopping.value||disposed)break;
+   current=j;j.state='running';j.percent=0;j.stage='Подготовка';j.error='';j.report=null;
+   try{
+    const report=await invoke<Report>('audio_sync_analyze',{reference:j.reference,referenceStream:j.referenceStream,target:j.target,targetStream:j.targetStream,settings:props.settings});
+    if(stopping.value){j.state='cancelled';break;}
+    j.report=report;j.percent=100;j.state='done';
+   }catch(e){j.state=stopping.value?'cancelled':'error';j.error=stopping.value?'':String(e);if(stopping.value)break;}
+   finally{j.stage='';current=undefined;}
+  }
+ }catch(e){error.value=String(e);}finally{unlisten?.();unlisten=undefined;busy.value=false;stopping.value=false;emit('busy',false);}
+}
+async function stop(){if(!busy.value||stopping.value)return;stopping.value=true;try{await invoke('cancel_tasks');}catch(e){error.value=String(e);stopping.value=false;}}
+const reliableJobs=computed(()=>jobs.value.filter(j=>j.state==='done'&&j.report?.status==='constant'&&j.report.delay_ms!==null));
+async function copyResults(){try{await navigator.clipboard.writeText(reliableJobs.value.map(j=>fileName(j.target)+'\t'+j.report!.delay_ms+' мс').join('\r\n'));copied.value=true;clearTimeout(copyTimer);copyTimer=setTimeout(()=>copied.value=false,2000);}catch(e){error.value=String(e);}}
+onBeforeUnmount(()=>{disposed=true;clearTimeout(copyTimer);unlisten?.();});
+defineExpose({canAcceptDrop,setSources,tab,anyLoading,selectTab});
+</script>
+
+<template>
+ <div class="sync-tab-content batch-sync">
+  <div v-if="error" class="panel batch-error" role="alert">{{error}}</div>
+  <template v-if="tab==='matching'">
+   <section class="panel source">
+    <div class="batch-sources">
+     <div v-for="{key,label} in sides" :key="key" class="batch-source" @focusin="activeSide=key">
+      <label :for="'batch-sync-'+key">{{label}} · {{entries[key].length}}</label>
+      <div class="source-row"><input :id="'batch-sync-'+key" v-model="sources[key]" placeholder="Путь к папке или файлам" :disabled="loading[key]" @keydown.enter.prevent="load(key,sources[key].split(' ; ').map(p=>p.trim()).filter(Boolean),true)"/><button class="secondary icon-button" data-tooltip="Выбрать папку" :aria-label="'Папка — '+label" :disabled="loading[key]" @click="choose(key,true)"><FolderOpen :size="17"/></button><button class="secondary icon-button" data-tooltip="Добавить файлы" :aria-label="'Файлы — '+label" :disabled="loading[key]" @click="choose(key,false)"><Files :size="17"/></button><button class="secondary icon-button" data-tooltip="Загрузить по пути" :aria-label="'Загрузить — '+label" :disabled="loading[key]||!sources[key].trim()" @click="load(key,sources[key].split(' ; ').map(p=>p.trim()).filter(Boolean),true)"><RefreshCw :size="17" :class="{spinning:loading[key]}"/></button><button class="secondary icon-button" data-tooltip="Очистить список" :aria-label="'Очистить — '+label" :disabled="anyLoading||!entries[key].length&&!sources[key]" @click="clearSide(key)"><X :size="17"/></button></div>
+     </div>
+    </div>
+    <div class="batch-actions"><small class="muted">Перетаскивание: {{activeSide==='reference'?'оригиналы':'сравниваемые дорожки'}}. Нажмите на нужное поле перед добавлением.</small><span class="spacer"/><button class="secondary" :disabled="anyLoading||(!entries.reference.length&&!entries.target.length&&!sources.reference&&!sources.target)" @click="clearAll"><Trash2 :size="16"/> Очистить всё</button></div>
+   </section>
+   <section class="panel mux-table mux-match batch-match">
+    <div class="section-head"><h2>Сопоставление файлов</h2><span class="muted">{{readyPairs.length}} / {{Math.max(entries.reference.length,entries.target.length)}}</span><span class="spacer"/>
+     <button class="secondary" :disabled="anyLoading||!readyPairs.length" @click="selectTab('verify')"><ListChecks :size="16"/> К проверке</button>
+     <button class="secondary icon-button" data-tooltip="Автосопоставление" aria-label="Автосопоставление" :disabled="anyLoading||!entries.reference.length||!entries.target.length" @click="autoMatch"><RefreshCw :size="17"/></button>
+     <button class="secondary icon-button" data-tooltip="В начало списка" aria-label="В начало списка" :disabled="anyLoading||!selectedEntry||!selectedSlot||selectedSlot.index<=0" @click="moveSelected(-1,true)"><ChevronsUp :size="18"/></button>
+     <button class="secondary icon-button" data-tooltip="Выше" aria-label="Файл выше" :disabled="anyLoading||!selectedEntry||!selectedSlot||selectedSlot.index<=0" @click="moveSelected(-1)"><ArrowUp :size="17"/></button>
+     <button class="secondary icon-button" data-tooltip="Ниже" aria-label="Файл ниже" :disabled="anyLoading||!selectedEntry||!selectedSlot||selectedSlot.index>=rowCount-1" @click="moveSelected(1)"><ArrowDown :size="17"/></button>
+     <button class="secondary icon-button" data-tooltip="В конец списка" aria-label="В конец списка" :disabled="anyLoading||!selectedEntry||!selectedSlot||selectedSlot.index>=rowCount-1" @click="moveSelected(1,true)"><ChevronsDown :size="18"/></button>
+     <button class="secondary icon-button" data-tooltip="Удалить файл" aria-label="Удалить файл" :disabled="anyLoading||!selectedEntry" @click="removeSelected"><Trash2 :size="17"/></button>
+    </div>
+    <div class="mux-match-scroll">
+     <div class="mux-match-head"><div>Оригиналы · {{entries.reference.length}}</div><div>Сравниваемые дорожки · {{entries.target.length}}</div></div>
+     <div v-for="i in rowCount" :key="i" class="mux-match-row batch-match-row">
+      <div v-for="{key,label} in sides" :key="key" class="mux-match-cell batch-match-cell" :class="{chosen: selectedSlot?.side===key&&selectedSlot.index===i-1, 'batch-unmatched': !entryAt(key,i-1)}" :tabindex="entryAt(key,i-1)?0:-1" :aria-label="label+' '+i+': '+(entryAt(key,i-1)?fileName(entryAt(key,i-1)!.path):'Нет файла')" @click="selectSlot(key,i-1)" @focus="selectSlot(key,i-1)" @keydown.ctrl.up.prevent="moveSelected(-1)" @keydown.ctrl.down.prevent="moveSelected(1)">
+       <span class="mux-match-num">{{i}}</span>
+       <div v-if="entryAt(key,i-1)" class="batch-file-name">
+        <span :data-tooltip="entryAt(key,i-1)!.path">{{fileName(entryAt(key,i-1)!.path)}}</span>
+        <small v-if="entryAt(key,i-1)!.loading" class="muted batch-inline"><LoaderCircle class="spinning" :size="13"/> Чтение дорожек…</small>
+        <small v-else-if="entryAt(key,i-1)!.error" class="batch-warn" :title="entryAt(key,i-1)!.error">Ошибка чтения аудио</small>
+        <small v-else-if="entryAt(key,i-1)!.streams.length>1" class="muted">{{entryAt(key,i-1)!.streams.find(s=>String(s.index)===entryAt(key,i-1)!.stream)?.label}}</small>
+        <small v-if="key==='target'&&conflict(i-1)" class="batch-warn">Номер серии отличается</small>
+       </div>
+       <span v-else class="muted">—</span>
+      </div>
+     </div>
+     <div v-if="!rowCount" class="empty"><FileAudio :size="28"/><strong>Добавьте оригиналы и сравниваемые дорожки</strong></div>
+    </div>
+    <div v-if="selectedEntry&&selectedEntry.streams.length>1" class="batch-stream-selection"><AppSelect v-model="selectedEntry.stream" :label="'Аудиодорожка — '+fileName(selectedEntry.path)" :options="selectedEntry.streams.map(s=>({value:String(s.index),label:s.label}))" @update:model-value="invalidate"/></div>
+    <div class="queue-footer"><small class="muted">Выберите файл слева или справа, затем используйте стрелки. Строки с пустой стороной не проверяются.</small></div>
+   </section>
+  </template>
+  <section v-else class="panel mux-table queue batch-queue">
+   <div class="section-head batch-queue-head"><div class="batch-queue-summary"><h2>Очередь проверки</h2><span class="muted">{{selectedCount}} / {{jobs.length}}</span><span class="batch-total-progress muted" aria-label="Общий прогресс проверки">{{completed}} / {{jobs.length}} · {{overall}}%</span></div><div class="batch-queue-actions"><button class="secondary" :disabled="busy||!readyPairs.length" @click="makeQueue"><RefreshCw :size="16"/> Сформировать очередь</button><button class="secondary" :disabled="busy||!jobs.length" @click="invalidate"><Trash2 :size="16"/> Очистить</button><button class="secondary" :disabled="busy||!reliableJobs.length" data-tooltip="Копировать только подтверждённые постоянные задержки" @click="copyResults"><Copy :size="16"/> {{copied?'Скопировано':'Копировать Delay'}}</button><button v-if="busy" class="secondary" :disabled="stopping" @click="stop"><Square :size="16"/> {{stopping?'Остановка…':'Остановить'}}</button><button class="primary" :class="{'batch-running':busy}" :disabled="busy||!ready||!selectedCount" @click="run"><LoaderCircle v-if="busy" class="spinning" :size="17"/><Search v-else :size="17"/> {{busy?'Анализ…':'Анализ выбранных'}}</button></div></div>
+   <div v-if="readyPairs.length<entries.reference.length" class="batch-warning">В очередь попадают только готовые сопоставленные пары. Остальные файлы требуют проверки на вкладке «Сопоставление».</div>
+   <div class="table-wrap batch-table"><table><thead><tr><th class="check"><input type="checkbox" aria-label="Выбрать все пары" :checked="!!jobs.length&&selectedCount===jobs.length" :disabled="busy||!jobs.length" @change="toggleAll"/></th><th>Оригинал / сравниваемая</th><th>Статус</th><th>Прогресс</th><th>Delay</th><th>Корреляция</th><th></th><th aria-label="Результат"></th></tr></thead><tbody><tr v-for="j in jobs" :key="j.id"><td class="check"><input type="checkbox" v-model="j.selected" :disabled="busy" :aria-label="'Проверить '+fileName(j.reference)"/></td><td class="filename batch-files"><strong :title="j.reference">{{fileName(j.reference)}}</strong><small :title="j.target">{{fileName(j.target)}}</small></td><td><span :class="j.state==='error'||j.state==='done'&&j.report?.status!=='constant'?'batch-warn':j.state==='done'?'batch-ok':'muted'" :title="j.error||j.stage">{{status(j)}}</span><small v-if="j.report?.status==='drift'&&j.report.tempo" class="muted batch-sub">{{j.report.fps||'atempo '+j.report.tempo.toFixed(7)}}</small><small v-if="j.error" class="batch-warn batch-sub" :title="j.error">{{j.error}}</small></td><td><div class="batch-progress"><progress :value="j.percent" max="100"/><span>{{j.percent}}%</span></div><small v-if="j.stage" class="muted batch-sub" :title="j.stage">{{j.stage}}</small></td><td :class="j.report?.status==='constant'&&j.report.delay_ms!==null?'batch-ok':'batch-warn'">{{delay(j)}}<small v-if="j.report?.status==='constant'&&j.report.precision_ms!=null" class="muted batch-sub">≈ {{j.report.precision_ms}} мс точность</small><small v-if="j.report?.status==='drift'&&j.report.delay_ms!==null" class="muted batch-sub">После смены скорости</small></td><td>{{correlation(j)}}</td><td><button class="ghost icon-button" :disabled="busy" :aria-label="'Убрать из очереди '+fileName(j.reference)" @click="jobs=jobs.filter(x=>x.id!==j.id)"><X :size="16"/></button></td><td><button class="ghost icon-button batch-detail-button" :disabled="j.state!=='done'||!j.report" :aria-label="'Посмотреть результат — '+fileName(j.reference)" data-tooltip="Результат анализа" @click="showDetails(j)"><Eye :size="18"/></button></td></tr></tbody></table><div v-if="!jobs.length" class="empty"><ListChecks :size="28"/><strong>Нет заданий для проверки</strong></div></div>
+
+  </section>
+  <dialog ref="detailDialog" class="batch-detail-dialog" aria-label="Результат анализа" @close="onDetailsClosed" @click.self="backdropClick">
+   <div v-if="detailJob?.report" class="batch-detail-content">
+    <div class="batch-detail-header"><div><strong :title="detailJob.reference">{{fileName(detailJob.reference)}}</strong><small :title="detailJob.target">{{fileName(detailJob.target)}}</small></div><button class="secondary icon-button" aria-label="Закрыть результат анализа" data-tooltip="Закрыть" @click="closeDetails" autofocus><X :size="19"/></button></div>
+    <AudioSyncResult :report="detailJob.report" :settings="settings" :target-path="detailJob.target" :target-stream="detailJob.targetStream" :target-stream-count="detailJob.targetStreamCount" :transfer-disabled="busy" in-dialog @transfer="transferDetail"/>
+   </div>
+  </dialog>
+  <OperationHelp description="Проверка нескольких пар без изменения исходных файлов." :steps="['Добавьте оригиналы и сравниваемые дорожки. Совпадающие имена и однозначные номера серий сопоставляются автоматически.','Проверьте соответствие каждой пары; неоднозначные пары сопоставьте стрелками вручную.','Перейдите на вкладку «Проверка», отметьте задания и запустите анализ.','Подтверждённый постоянный Delay можно применять к озвучке. Предварительные, непостоянные результаты и изменение скорости требуют отдельной проверки.']"/>
+ </div>
+</template>
+<style scoped>
+.batch-sources{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.batch-source{display:grid;gap:8px;min-width:0}.batch-source .source-row{gap:6px}.batch-source input{min-width:0}.batch-source .icon-button{width:42px;height:42px;padding:0;flex:0 0 42px}
+.batch-actions,.batch-inline{display:flex;align-items:center;gap:7px;min-width:0}.batch-actions{flex-wrap:wrap}
+.batch-match .mux-match-head,.batch-match .mux-match-row{gap:16px}.batch-match .mux-match-scroll{padding:0 15px 15px}
+.batch-match-cell{min-height:48px}.batch-match-cell.chosen{background:color-mix(in srgb,var(--accent) 15%,var(--dub-c-101315));border-color:color-mix(in srgb,var(--accent) 30%,var(--border))}
+.batch-match-cell:focus-visible{outline:1px solid var(--accent);outline-offset:-1px}
+.batch-file-name{min-width:0;flex:1;display:grid;gap:3px}.batch-file-name>span,.batch-file-name>small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.batch-match-cell .batch-file-name .muted{color:var(--muted)}.batch-match-cell .batch-file-name .batch-warn{color:var(--dub-c-e9bc75)}.batch-unmatched{color:var(--muted);cursor:default}
+.batch-match .queue-footer{flex-wrap:wrap}.batch-stream-selection{padding:0 15px 15px;max-width:620px}
+.batch-warn,.batch-error{color:var(--dub-c-e9bc75)}.batch-ok{color:var(--accent)}.batch-error,.batch-warning{padding:12px 16px;overflow-wrap:anywhere}.batch-warning{font-size:12px;color:var(--dub-c-e9bc75);border-bottom:1px solid var(--border)}
+.batch-table{overflow-x:auto}.batch-table table{min-width:820px;table-layout:fixed}.batch-table th:nth-child(1),.batch-table th:nth-child(7),.batch-table th:nth-child(8){width:44px}.batch-table th:nth-child(2){width:34%}.batch-table th:nth-child(3){width:17%}.batch-table th:nth-child(4){width:15%}.batch-table th:nth-child(5){width:12%}.batch-table th:nth-child(6){width:11%}.batch-table th:not(:nth-child(2)),.batch-table td:not(:nth-child(2)){text-align:center}.batch-files{min-width:180px;max-width:380px}.batch-files strong,.batch-files small{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.batch-progress{display:flex;align-items:center;gap:6px;min-width:100px}.batch-progress progress{width:100%;height:8px;min-width:65px}.batch-sub{display:block;max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:3px;font-size:11px}.batch-running:disabled{opacity:1}.batch-queue-head{justify-content:space-between;align-items:center;gap:12px}.batch-queue-summary,.batch-queue-actions{display:flex;align-items:center;gap:9px;flex-wrap:wrap}.batch-queue-summary h2{line-height:1.3}.batch-queue-summary .muted{line-height:1.3;white-space:nowrap;font-variant-numeric:tabular-nums}.batch-total-progress{border-left:1px solid var(--border);padding-left:12px;margin-left:3px}.batch-queue-actions{margin-left:auto;justify-content:flex-end}.batch-queue-actions button,.batch-match .section-head>button{height:38px}.batch-queue .table-wrap{border-bottom:0;border-radius:0 0 8px 8px}
+@media(max-width:1150px){.batch-sources{grid-template-columns:1fr}}
+.batch-detail-button{color:var(--dub-c-76b9f3)}
+.batch-detail-dialog{box-sizing:border-box;width:min(1240px,calc(100vw - 64px));max-width:calc(100vw - 64px);max-height:calc(100vh - 64px);padding:0;border:1px solid var(--border);border-radius:11px;background:var(--panel);color:inherit;overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable;box-shadow:0 18px 80px #0006}
+.batch-detail-dialog::backdrop{background:#0009}
+.batch-detail-content{padding:32px;display:grid;gap:16px;min-width:0}
+.batch-detail-header{display:flex;align-items:center;justify-content:space-between;gap:16px;position:sticky;top:0;padding:12px 0;background:var(--panel);z-index:5}
+.batch-detail-header>div{display:grid;gap:5px;min-width:0}.batch-detail-header strong,.batch-detail-header small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.batch-detail-header small{color:var(--muted)}
+.batch-detail-header button{flex-shrink:0;width:42px;height:42px}
+@media(max-width:950px){.batch-detail-dialog :deep(.sync-command-head){flex-wrap:wrap}.batch-detail-dialog :deep(.sync-command-actions){flex-wrap:wrap}}
+</style>

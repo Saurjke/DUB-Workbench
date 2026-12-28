@@ -1,0 +1,15 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import ts from 'typescript';
+const source=fs.readFileSync(new URL('../src/syncMatching.ts',import.meta.url),'utf8');
+const code=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText;
+const {proposeMatches,episodeIdentity}=await import('data:text/javascript;base64,'+Buffer.from(code).toString('base64'));
+assert.deepEqual(episodeIdentity('D:/[Reference] Demo Series - 25 [BD 1080p].flac'),{episode:25,season:null});
+assert.deepEqual(episodeIdentity('D:/Example.S02E04.1080p.mkv'),{episode:4,season:2});
+assert.deepEqual(episodeIdentity('D:/Show.2x04.mkv'),{episode:4,season:2});
+assert.deepEqual(proposeMatches(['a/Show S01E01.wav','a/Show S01E02.wav','a/Show S01E05.wav'],['b/Show S01E05.flac','b/Show S01E01.flac']),{'a/Show S01E01.wav':'b/Show S01E01.flac','a/Show S01E05.wav':'b/Show S01E05.flac'});
+assert.deepEqual(proposeMatches(['a/Show S01E02.wav'],['b/Show S02E02.flac']),{});
+assert.deepEqual(proposeMatches(['a/Show 02.wav'],['b/Show S01E02.flac','b/Show S02E02.flac']),{});
+assert.deepEqual(proposeMatches(['a/Show 02.wav','a/Other 02.wav'],['b/Show 02.flac']),{});
+assert.deepEqual(proposeMatches(['a/Show 02.wav'],['b/Show 05.flac']),{});
+console.log('PASS: episode matching, missing series, season conflicts, ambiguous duplicate numbers');

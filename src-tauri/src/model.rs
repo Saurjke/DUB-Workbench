@@ -19,11 +19,11 @@ pub(crate) struct Tools {
 impl Default for Tools {
     fn default() -> Self {
         Self {
-            eac3to: r"C:\Tools\eac3to\eac3to.exe".into(),
-            ffmpeg: r"C:\Tools\ffmpeg\bin\ffmpeg.exe".into(),
-            qaac: r"C:\Tools\Qaac\qaac64.exe".into(),
-            mkvmerge: r"C:\Tools\mkvtoolnix\mkvmerge.exe".into(),
-            mkvpropedit: r"C:\Tools\mkvtoolnix\mkvpropedit.exe".into(),
+            eac3to: r"C:\Media Tools\eac3to\eac3to.exe".into(),
+            ffmpeg: r"C:\Media Tools\ffmpeg\bin\ffmpeg.exe".into(),
+            qaac: r"C:\Media Tools\Qaac\qaac64.exe".into(),
+            mkvmerge: r"C:\Media Tools\mkvtoolnix\mkvmerge.exe".into(),
+            mkvpropedit: r"C:\Media Tools\mkvtoolnix\mkvpropedit.exe".into(),
         }
     }
 }

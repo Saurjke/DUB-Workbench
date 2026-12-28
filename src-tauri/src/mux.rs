@@ -179,6 +179,7 @@ fn extensions(kind: &str) -> Result<&'static [&'static str], String> {
             "aac", "ac3", "flac", "eac3", "mka", "m4a", "mp3", "dts", "dtsma", "dtshd", "thd",
             "truehd", "wav", "w64", "ogg", "opus",
         ]),
+        "sync" => Ok(&["aac", "ac3", "flac", "eac3", "mka", "m4a", "mp3", "dts", "dtsma", "dtshd", "thd", "truehd", "wav", "w64", "ogg", "opus", "wma", "alac", "aiff", "aif", "avi", "mkv", "mp4", "m4v", "mov", "mpeg", "mpg", "ts", "m2ts", "ogm", "webm", "wmv"]),
         "subtitles" => Ok(&["ass", "srt", "ssa", "sup", "pgs", "mks", "vtt"]),
         "chapters" => Ok(&["xml", "txt"]),
         "attachment" => Ok(&[]),
