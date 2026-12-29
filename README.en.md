@@ -56,6 +56,16 @@ Encoding quality, presets and output containers are configurable. The interface 
 
 ![Audio settings](docs/assets/settings-audio.png)
 
+
+## Prepared for the next version (v0.3.28)
+
+- Persistent Russian / English interface language selection.
+- Test custom video presets before saving without changing source files.
+- Custom CPU (x264/x265) and Vulkan Video presets (H.264, HEVC, AV1, subject to encoder support in FFmpeg, drivers and GPU). Vulkan uses CPU decoding and NV12 (8-bit) frame upload.
+- Compact Audio Sync actions, consistent form help spacing, improved QAAC settings and a rename reset control.
+
+These changes are prepared in the v0.3.28 source archive; the published main branch still corresponds to the version shown in `package.json`.
+
 ## Build on Windows
 
 Requirements:
