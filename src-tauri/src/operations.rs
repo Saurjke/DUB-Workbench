@@ -318,6 +318,7 @@ pub(crate) fn scan(r: &Request) -> Result<Vec<Row>, String> {
                 .split_whitespace()
                 .last()
                 .ok_or("Пустая строка задержки")?;
+            if matches!(value, "—" | "–" | "-") { continue; }
             let d = model::parse_delay(value)
                 .ok_or_else(|| format!("Некорректная задержка: {value}"))?;
             if !seen.insert(d) {
@@ -1171,7 +1172,7 @@ mod tests {
         let r = Request {
             root: d.path().to_string_lossy().into(),
             kind: "folders".into(),
-            text: "1 +0008\n2 +8\n3 -25".into(),
+            text: "1 +0008\n2 +8\n3 -25\n4 —".into(),
             ..Default::default()
         };
         assert_eq!(scan(&r).unwrap().len(), 2);

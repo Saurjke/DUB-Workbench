@@ -68,6 +68,8 @@ try:
         expect(page.locator(".sync-hero strong")).to_contain_text("1")
         expect(page.locator(".sync-table-row")).to_have_count(2)
         assert page.evaluate("window.__requests.find(r=>r.cmd==='audio_sync_analyze').args.targetStream")==3
+        page.locator(".sync-command-head").get_by_role("combobox").click()
+        page.get_by_role("option",name="FFmpeg · FLAC").click()
         assert "-map 0:3" in page.locator(".sync-command code").inner_text()
         assert "adelay=1452:all=1" in page.locator(".sync-command code").inner_text()
         for w in [930,1240,1920]:
@@ -78,6 +80,9 @@ try:
             first,second=[buttons.nth(i).bounding_box() for i in range(2)]
             assert abs(first["y"]-second["y"])<1 and second["x"]>=first["x"]+first["width"],w
             assert buttons.nth(1).evaluate("(e)=>e.classList.contains('secondary')"),w
+        page.get_by_role("button",name="Карта расхождений").click()
+        expect(page.locator(".heat-track")).to_be_visible()
+        page.get_by_role("button",name="График",exact=True).click()
         page.get_by_role("button",name="Приблизить замеры").click()
         expect(page.get_by_role("button",name="Показать ноль")).to_be_visible()
         page.get_by_role("button",name="Показать ноль").click()
@@ -105,6 +110,8 @@ try:
         expect(page.get_by_text("9 из 13 · охват 90%",exact=True)).to_be_visible()
         expect(page.locator(".sync-table-row")).to_have_count(13)
         assert page.get_by_text("Не подтверждён",exact=True).count()==4
+        page.locator(".sync-command-head").get_by_role("combobox").click()
+        page.get_by_role("option",name="FFmpeg · FLAC").click()
         assert "atrim=start=0.995" in page.locator(".sync-command code").inner_text()
         expect(page.get_by_role("button",name="Передать в список задержек")).to_be_enabled()
         for mode in ["outlier","provisional"]:
@@ -168,7 +175,7 @@ try:
         version_button.click()
         assert normal==geometry()
         expect(page.get_by_role("heading",name="История обновлений",exact=True)).to_be_visible()
-        expect(page.locator(".history-release").first).to_contain_text("v0.3.29")
+        expect(page.locator(".history-release").first).to_contain_text("v0.3.30")
         expect(page.locator(".history-release.current")).to_have_count(1)
         assert page.locator(".history-release").count()>=20
         titles=page.locator(".history-release h2").all_text_contents()

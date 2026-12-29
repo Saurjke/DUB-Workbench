@@ -483,6 +483,7 @@ try:
         load_mux("audio","D:/audio2/"+"long-folder-name-"*16)
         expect(page.get_by_role("combobox",name="Группа дорожек:",exact=False)).to_contain_text("Аудио 2")
         page.get_by_role("combobox",name="Язык дорожки").click()
+        if page.get_by_role("option",name="Русский",exact=True).get_attribute("aria-selected")=="true":page.get_by_role("option",name="Русский",exact=True).click()
         page.get_by_role("option",name="Русский",exact=True).click()
         page.get_by_role("combobox",name="Язык дорожки").press("Escape")
         page.get_by_role("button",name="Убрать",exact=True).click()

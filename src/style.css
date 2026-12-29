@@ -555,3 +555,19 @@ textarea::placeholder{color:var(--dub-c-77828c)}
 :where(.field,.pref-row,.mux-field,.preset-command,.mux-source-field)>small:not(.switch-description){margin-top:calc(var(--space-help) - var(--space-label));line-height:1.55}
 :where(.tool-options fieldset,.custom-preset-editor,.preferences,.mux-settings-group)>small{margin:0;line-height:1.55}
 .batch-queue-actions .icon-button{width:38px;min-width:38px}
+
+/* Shared settings and queue polish */
+.preference-divider{border:0;border-top:1px solid var(--border);margin:0 -20px}
+::-webkit-scrollbar-corner{background:var(--panel)}
+.folder-list-head{padding:0;min-height:36px}
+.numbered-editor{display:flex;min-width:0;background:var(--dub-c-101315);border:1px solid var(--border);border-radius:7px;overflow:hidden}
+.numbered-editor textarea{flex:1;min-width:0;height:250px;resize:none;border:0!important;border-radius:0!important;padding:10px 12px!important;font:13px/23px Consolas,monospace!important;white-space:pre;overflow:auto}
+.line-gutter{height:250px;overflow:hidden;flex:none;min-width:45px;padding:10px 9px 24px;text-align:right;font:13px/23px Consolas,monospace;color:var(--muted);background:var(--panel);border-right:1px solid var(--border)}
+.batch-recommendation{display:flex;gap:12px;align-items:center;margin:15px;padding:14px;border:1px solid var(--border);border-radius:7px;color:var(--accent)}
+.batch-recommendation small{display:block;color:var(--muted);margin-top:7px}
+.mux-track-fields:not(.subtitles){grid-template-columns:minmax(155px,1.3fr) repeat(3,minmax(0,1fr)) minmax(175px,1.2fr)}
+.mux-track-fields.subtitles{grid-template-columns:repeat(4,minmax(0,1fr)) minmax(175px,1.2fr) minmax(0,.8fr)}
+@media(max-width:1300px){.mux-track-fields:not(.subtitles),.mux-track-fields.subtitles{grid-template-columns:repeat(3,minmax(0,1fr))}.mux-track-fields.subtitles>.field:last-child{grid-column:auto}}
+@media(max-width:930px){.mux-track-fields:not(.subtitles),.mux-track-fields.subtitles{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+.track-preset-row{align-items:flex-end;flex-wrap:wrap}.track-preset-row>.field{flex:1;min-width:180px}.track-preset-row>input{flex:1;min-width:140px}

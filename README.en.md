@@ -28,7 +28,7 @@ Compare audio tracks from different releases using shared acoustic features, loc
 
 ![Audio Sync report](docs/assets/audio-sync-detail.png)
 
-In batch mode, reference and alternate tracks are displayed in aligned columns. Missing episodes remain unmatched. The review queue shows per-pair status, progress, delay and correlation; the detail dialog contains the full report. Copying includes every queue row, with approximate estimates marked and missing results shown as dashes. Confirmed constant delays can be transferred to the delay workflow.
+In batch mode, reference and alternate tracks are displayed in aligned columns. Missing episodes remain unmatched. The review queue shows per-pair status, progress, delay and correlation; the detail dialog contains the full report. Copying includes every queue row, with approximate estimates marked and missing results shown as dashes. Every row can be transferred to the delay workflow; confirmed constant delays are numeric, other rows are dashes and do not create folders.
 
 ![Batch matching](docs/assets/audio-sync-batch-matching.png)
 
@@ -67,7 +67,7 @@ Requirements:
 - [Microsoft C++ Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with Desktop development with C++.
 - [Node.js LTS](https://nodejs.org/) and npm to rebuild the frontend. The packaged dist directory allows the build script to use the prebuilt frontend when Node.js is unavailable.
 
-Clone or download the repository, then run `build-windows.cmd` from its root. When compilation succeeds, launch `release-v0.3.29/dub-workbench.exe`. Configure paths to the required external tools in Settings.
+Clone or download the repository, then run `build-windows.cmd` from its root. When compilation succeeds, launch `release-v0.3.30/dub-workbench.exe`. Configure paths to the required external tools in Settings.
 
 | External tool | Purpose |
 | --- | --- |
@@ -89,3 +89,9 @@ Media analysis runs locally, without uploading audio. Source files are not overw
 The project uses Rust, Tauri 2, Vue 3, TypeScript and Vite. Development studied approaches from [MKV Muxing Batch GUI](https://github.com/yaser01/mkv-muxing-batch-gui) and [BeautifulRust](https://github.com/morganlinton/BeautifulRust). Their license notices are retained; external utilities have their own licensing terms.
 
 Report bugs and suggestions in Issues. Include the app version, file format and reproducible steps. Do not share private data or media without authorization.
+
+### What’s new in 0.3.30
+
+- Batch delay: FFmpeg routes AAC, MKA, MP3, Vorbis and Opus; optional QAAC and AC3 outputs for compressed inputs. ADTS AAC-LC supports whole-frame shifting without re-encoding source packets. Zero delay copies the source.
+- Audio Sync: measured deviation map, common confirmed mean when spread is at most 40 ms, complete transfer of rows with placeholders for unknown results.
+- MKV Merge: track presets, video track and MKV titles, safe filename templates, audio presence guard, queue counters and CRC handling.

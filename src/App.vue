@@ -26,7 +26,7 @@ import type ToolsPane from './ToolsPane.vue';
 const muxComponent=shallowRef<typeof MuxPane|null>(null),toolsComponent=shallowRef<typeof ToolsPane|null>(null);
 const motionPreference=ref(motionMode());
 function setMotion(value:string){motionPreference.value=value as MotionMode;localStorage.setItem('dub-tab-motion',value);}
-type Engine='eac3to'|'ffmpeg'|'qaac'|'copy';
+type Engine='eac3to'|'ffmpeg'|'rawaac'|'qaac'|'copy';
 type Task={input:string;output:string;folder:string;name:string;delay:number;engine:Engine;warning:string|null};
 type Settings={tools:{eac3to:string;ffmpeg:string;qaac:string;mkvmerge:string;mkvpropedit:string};qaac_quality:number;keep_dialnorm:boolean;qaac_encoder_quality:number;mp3_quality:number;vorbis_quality:number;eac3to_normalize:boolean;eac3to_true_peak:number|null;eac3to_loudness:boolean;eac3to_allow_drc:boolean;eac3to_apply_dialnorm:boolean;ffmpeg_bitrate:number;ffmpeg_aac_quality:number};
 type Job={input:string;status:string;message:string;done:number;total:number};
@@ -112,14 +112,14 @@ async function setOperation(kind:string){
   if(isCurrentNavigation(rev)&&page.value===id&&!running.value&&!childBusy.value)changeWithMotion(()=>operationByPage.value[id]=kind);
  }catch(e){if(isCurrentNavigation(rev))dropError.value=String(e);}
 }
-async function transferDelay(delay:number|number[]){
+async function transferDelay(delay:number|(number|null)[]){
  const delays=Array.isArray(delay)?delay:[delay];
- if(!delays.length||!delays.every(Number.isSafeInteger)||running.value||childBusy.value)return;
+ if(!delays.length||!delays.every(value=>value===null||Number.isSafeInteger(value))||running.value||childBusy.value)return;
  const rev=cancelTabMotion();
  try{
   if(!toolsComponent.value)toolsComponent.value=(await import('./ToolsPane.vue')).default;
   if(isCurrentNavigation(rev)&&page.value==='sync'&&!running.value&&!childBusy.value){
-   const entry=delays.map(value=>(value>0?'+':'')+String(value)).join('\n'),previous=folderDelayList.value.trimEnd();
+   const entry=delays.map(value=>value===null?'—':(value>0?'+':'')+String(value)).join('\n'),previous=folderDelayList.value.trimEnd();
    folderDelayList.value=previous?previous+'\n'+entry:entry;
    changeWithMotion(()=>{operationByPage.value.delay='folders';page.value='delay';});
   }
@@ -143,7 +143,7 @@ const failures=computed(()=>Object.values(jobs.value).filter(j=>j.status==='fail
 const complete=computed(()=>Object.values(jobs.value).filter(j=>j.status==='done').length);
 const folders=computed(()=>new Set(tasks.value.map(t=>t.folder)).size);
 const progress=computed(()=>total.value?Math.round(done.value/total.value*100):0);
-const engineLabel:Record<Engine,string>={eac3to:'eac3to',ffmpeg:'FFmpeg',qaac:'FFmpeg → QAAC',copy:'Копирование'};
+const engineLabel:Record<Engine,string>={eac3to:'eac3to',ffmpeg:'FFmpeg',rawaac:'AAC · ADTS',qaac:'FFmpeg → QAAC',copy:'Копирование'};
 const statusLabel:Record<string,string>={running:'Обработка',done:'Готово',failed:'Ошибка',cancelled:'Отменено'};
 function showError(e:unknown){error.value=String(e);}
 async function refreshTools(feedback=false){
@@ -171,6 +171,8 @@ async function refreshTools(feedback=false){
  }
 }
 const removed=new Set<string>(),unchecked=new Set<string>();
+const batchMode=ref("auto");
+watch(batchMode,()=>{removed.clear();unchecked.clear();scheduleBatch();});
 let scanRevision=0,scanTimer:ReturnType<typeof setTimeout>|undefined;
 function clearBatch(){
  scanRevision++;clearTimeout(scanTimer);scanning.value=false;root.value='';scannedRoot.value='';
@@ -184,7 +186,7 @@ function scheduleBatch(){
  if(!path)return;
  scanTimer=setTimeout(async()=>{
   try{
-   const result=await invoke<{root:string;tasks:Task[];warnings:string[]}>('scan_folders',{root:path});
+   const result=await invoke<{root:string;tasks:Task[];warnings:string[]}>('scan_folders',{root:path,mode:batchMode.value});
    if(token!==scanRevision)return;
    tasks.value=result.tasks.filter(t=>!removed.has(t.input));warnings.value=result.warnings;
    scannedRoot.value=path;selection.value=tasks.value.filter(t=>!t.warning&&!unchecked.has(t.input)).map(t=>t.input);
@@ -216,7 +218,7 @@ async function save(){if(savingSettings.value||checkingTools.value)return;saving
 async function start(){
  if(running.value||scanning.value||!ready.value||!selection.value.length||root.value.trim()!==scannedRoot.value)return;
  running.value=true;stopping.value=false;batchError.value='';logs.value=[];jobs.value={};done.value=0;total.value=selection.value.length;
- try{await invoke('run_tasks',{root:scannedRoot.value,selected:selection.value,settings:settings.value});selection.value=selection.value.filter(id=>jobs.value[id]?.status!=='done');}
+ try{await invoke('run_tasks',{root:scannedRoot.value,mode:batchMode.value,selected:selection.value,settings:settings.value});selection.value=selection.value.filter(id=>jobs.value[id]?.status!=='done');}
  catch(e){batchError.value=String(e);}finally{running.value=false;stopping.value=false;}
 }
 async function stop(){stopping.value=true;try{await invoke('cancel_tasks');}catch(e){batchError.value=String(e);stopping.value=false;}}
@@ -244,7 +246,7 @@ onBeforeUnmount(()=>{clearTimeout(noticeTimer);clearTimeout(checkTimer);scanRevi
    <button class="nav github-link" :data-tooltip="tr('Открыть DUB Workbench на GitHub')" @click="openGithub"><Github :size="19"/> GitHub <ArrowUpRight :size="14" class="github-arrow"/></button>
    <button class="nav" :class="{active:page==='settings'}"  :disabled="running||childBusy" @click="goPage('settings')"><Gear :size="19"/> {{tr("Настройки")}}</button>
    <div class="sidebar-divider" role="separator"></div>
-   <button type="button" class="nav sidebar-version" :class="{active:page==='history'}" :aria-current="page==='history'?'page':undefined" :disabled="running||childBusy" :data-tooltip="tr('История обновлений')" @click="goPage('history')"><span>DUB Workbench · v0.3.29</span><ChevronRight :size="14"/></button>
+   <button type="button" class="nav sidebar-version" :class="{active:page==='history'}" :aria-current="page==='history'?'page':undefined" :disabled="running||childBusy" :data-tooltip="tr('История обновлений')" @click="goPage('history')"><span>DUB Workbench · v0.3.30</span><ChevronRight :size="14"/></button>
   </div>
  </aside>
  <main ref="mainView">
@@ -254,19 +256,19 @@ onBeforeUnmount(()=>{clearTimeout(noticeTimer);clearTimeout(checkTimer);scanRevi
    <div v-if="batchActive&&batchError" class="alert error" role="alert"><AlertCircle :size="18"/><span>{{tr(batchError)}}</span><button class="ghost" @click="batchError=''">{{tr("Закрыть")}}</button></div>
    <div v-if="error&&(page==='settings'||!ready)" class="alert error" role="alert"><AlertCircle :size="18"/><span>{{tr(error)}}</span><button class="ghost" @click="error=''">{{tr("Закрыть")}}</button></div>
    <HomePane v-if="page==='home'" :tool-status="toolStatus" :ready="ready" @navigate="goPage($event)"/>
-   <HistoryPane v-else-if="page==='history'" current="0.3.29"/>
+   <HistoryPane v-else-if="page==='history'" current="0.3.30"/>
    <template v-else-if="batchActive">
     <div class="heading with-action"><div><h1 class="heading-icon tool-heading"><Clock :size="26"/> {{tr("Пакетная задержка")}}</h1></div><ScriptButton kind="delay" :disabled="running"/></div><div class="tool-tabs"><button v-for="[id,label] in [['delay','Пакетная задержка'],['manual_delay','Задержка вручную'],['folders','Создать папки из списка']]" :key="id" :class="id==='delay'?'primary':'secondary'" :disabled="running" @click="setOperation(id!)">{{tr(label)}}</button></div>
-    <section class="source panel"><div class="field"><label for="root">{{tr("Рабочая папка")}}</label><div class="source-row"><div class="path-input"><FolderInput :size="19"/><input id="root" v-model="root" :disabled="running" placeholder="D:\Audio\Release" /></div><button class="secondary" :disabled="running" @click="selectFolder"><FolderOpen :size="17"/> {{tr("Выбрать")}}</button><button class="secondary icon-button" :data-tooltip="tr('Очистить источник')" :aria-label="tr('Очистить источник')" :disabled="running||!root" @click="clearBatch"><X :size="18"/></button></div></div></section>
+    <section class="source panel"><div class="field"><label for="root">{{tr("Рабочая папка")}}</label><div class="source-row"><div class="path-input"><FolderInput :size="19"/><input id="root" v-model="root" :disabled="running" placeholder="D:\Audio\Release" /></div><button class="secondary" :disabled="running" @click="selectFolder"><FolderOpen :size="17"/> {{tr("Выбрать")}}</button><button class="secondary icon-button" :data-tooltip="tr('Очистить источник')" :aria-label="tr('Очистить источник')" :disabled="running||!root" @click="clearBatch"><X :size="18"/></button></div></div><AppSelect :label="tr('Обработка AAC / MKA / OGG / M4A / MP3 / Opus')" v-model="batchMode" :disabled="running" :options="[{value:'auto',label:'Автоматически · сохранить формат'},{value:'packet',label:'AAC-LC · без перекодирования'},{value:'qaac',label:'QAAC · M4A'},{value:'ac3',label:'FFmpeg · AC3'}]"/><small>{{tr("QAAC и AC3 доступны для файлов с одним аудиопотоком. AC3 выбирает битрейт по числу каналов: 192 / 384 / 640 кбит/с. При нулевой задержке всегда копируется оригинал.")}}</small><small v-if="batchMode==='packet'">{{tr("Только AAC-LC в ADTS: задержка округляется до целого кадра (около 21–23 мс при 48/44,1 кГц). Исходные пакеты сохраняются, несовместимые файлы отклоняются. Остальные форматы обрабатываются автоматически.")}}</small></section>
     <div class="stats"><div><span>{{tr("Файлы")}}</span><strong>{{tr(tasks.length)}}</strong><Files :size="20"/></div><div><span>{{tr("Папки")}}</span><strong>{{tr(folders)}}</strong><FolderOpen :size="20"/></div><div><span>{{tr("Выбрано")}}</span><strong>{{tr(selectedCount)}}</strong><CheckCircle2 :size="20"/></div><div><span>{{tr("Готово / ошибки")}}</span><strong>{{tr(complete)}} <small>/ {{tr(failures)}}</small></strong><Activity :size="20"/></div></div>
     <section class="panel queue"><div class="section-head"><h2>{{tr("Очередь обработки")}}</h2><span class="spacer"/><label class="search"><Search :size="16"/><input v-model="search" :placeholder="tr('Поиск по файлам')" :aria-label="tr('Поиск по файлам')"/></label><button class="secondary compact-button" :disabled="running||(!root&&!tasks.length)" @click="clearBatch"><Trash2 :size="15"/> {{tr("Очистить")}}</button></div>
      <div v-if="warnings.length" class="warnings"><details><summary>{{tr(warnings.length)}} {{tr("предупреждений сканирования")}}</summary><div v-for="w in warnings" :key="w">{{tr(w)}}</div></details></div>
-     <div class="table-wrap"><table><thead><tr><th class="check"><input type="checkbox" :checked="allChecked" :disabled="running||!selectable.length" :aria-label="tr('Выбрать все')" @change="selectAll"/></th><th>{{tr("Файл / папка")}}</th><th>{{tr("Задержка")}}</th><th>{{tr("Движок")}}</th><th>{{tr("Статус")}}</th><th class="action-col"><span class="sr-only">{{tr("Удалить из очереди")}}</span></th></tr></thead><tbody><tr v-for="t in visible" :key="t.input"><td class="check"><input type="checkbox" :disabled="running||!!t.warning||jobs[t.input]?.status==='done'" :checked="selection.includes(t.input)" :aria-label="tr('Выбрать '+t.name)" @change="toggle(t.input)"/></td><td class="filename" :data-tooltip="tr(t.input)"><strong>{{tr(t.name)}}</strong><small>{{tr(t.folder)}}</small></td><td><span class="delay" :class="{negative:t.delay<0}">{{tr(t.delay>0?'+':'')}}{{tr(t.delay)}} ms</span></td><td><span class="engine">{{tr(engineLabel[t.engine])}}</span></td><td><span :data-tooltip="tr(jobs[t.input]?.message||t.warning||'')" class="status" :class="jobs[t.input]?.status||(t.warning?'failed':'pending')">{{tr(jobs[t.input]?statusLabel[jobs[t.input].status]:t.warning||'Готов к запуску')}}</span></td><td class="action-col"><button class="ghost remove-row" :disabled="running||scanning" :aria-label="tr('Удалить из очереди '+t.name)" :data-tooltip="tr('Удалить из очереди')" @click="removeTask(t.input)"><X :size="17"/></button></td></tr></tbody></table>
+     <div class="table-wrap"><table><thead><tr><th class="check"><input type="checkbox" :checked="allChecked" :disabled="running||!selectable.length" :aria-label="tr('Выбрать все')" @change="selectAll"/></th><th>{{tr("Файл / папка")}}</th><th>{{tr("Задержка")}}</th><th>{{tr("Движок")}}</th><th>{{tr("Статус")}}</th><th class="action-col"><span class="sr-only">{{tr("Удалить из очереди")}}</span></th></tr></thead><tbody><tr v-for="t in visible" :key="t.input"><td class="check"><input type="checkbox" :disabled="running||!!t.warning||jobs[t.input]?.status==='done'" :checked="selection.includes(t.input)" :aria-label="tr('Выбрать '+t.name)" @change="toggle(t.input)"/></td><td class="filename" :data-tooltip="t.input+' → '+t.output"><strong>{{tr(t.name)}}</strong><small>{{tr(t.folder)}}</small></td><td><span class="delay" :class="{negative:t.delay<0}">{{tr(t.delay>0?'+':'')}}{{tr(t.delay)}} ms</span></td><td><span class="engine">{{tr(engineLabel[t.engine])}}</span></td><td><span :data-tooltip="tr(jobs[t.input]?.message||t.warning||'')" class="status" :class="jobs[t.input]?.status||(t.warning?'failed':'pending')">{{tr(jobs[t.input]?statusLabel[jobs[t.input].status]:t.warning||'Готов к запуску')}}</span></td><td class="action-col"><button class="ghost remove-row" :disabled="running||scanning" :aria-label="tr('Удалить из очереди '+t.name)" :data-tooltip="tr('Удалить из очереди')" @click="removeTask(t.input)"><X :size="17"/></button></td></tr></tbody></table>
      <div v-if="!visible.length" class="empty"><RefreshCw v-if="scanning" class="spinning" :size="34"/><FolderOpen v-else :size="34"/><strong>{{tr(scanning?'Поиск аудиофайлов…':search?'Ничего не найдено':root?'Нет подходящих файлов':'Выберите папку для обработки')}}</strong><span v-if="!scannedRoot&&!scanning">{{tr("Приложение покажет файлы, задержку и выбранный движок.")}}</span></div></div>
      <div class="queue-footer"><span>{{tr(selectedCount)}} {{tr("выбрано ·")}} {{tr(tasks.length)}} {{tr("всего")}}<span v-if="total"> · {{tr(done)}} / {{tr(total)}} · {{tr(progress)}}%</span></span><span class="spacer"/><button v-if="running" class="secondary" :disabled="stopping" @click="stop"><Square :size="15"/> {{tr(stopping?'Остановка…':'Остановить')}}</button><button class="primary" :disabled="!ready||running||scanning||!selectedCount||root.trim()!==scannedRoot" @click="start"><Play :size="16" fill="currentColor"/> {{tr(running?'Обработка…':'Запустить обработку')}}</button></div>
     </section>
     <section v-if="expertMode" class="panel log"><div class="section-head"><Terminal :size="19"/><h2>{{tr("Журнал выполнения")}}</h2><span class="spacer"/><span class="muted">{{tr(done)}} / {{tr(total)}} · {{tr(progress)}}%</span></div><progress :value="done" :max="total||1"/><div ref="logPanel" class="log-lines" role="log" :aria-label="tr('Журнал выполнения')"><span v-if="!logs.length" class="muted">{{tr("Ожидание запуска…")}}</span><div v-for="(l,i) in logs" :key="i" :class="{err:l.error}">{{tr(l.message)}}</div></div></section>
-    <OperationHelp :description="tr('Задержка берётся из имени каждой непосредственной подпапки; оригиналы не изменяются.')" :steps="['Разложите файлы по папкам с задержкой, например +120, -157ms или 0.','Выберите или перетащите родительскую папку — очередь заполнится автоматически.','Проверьте задержки и отметьте файлы; запустите обработку. Результаты с -new появятся в рабочей папке.','Перетащите рабочую папку в окно — очередь заполнится автоматически.']"/>
+    <OperationHelp :description="tr('Задержка берётся из имени каждой непосредственной подпапки; оригиналы не изменяются.')" :steps="['Разложите файлы по папкам с задержкой, например +120, -157ms или 0.','Выберите или перетащите родительскую папку — очередь заполнится автоматически.','Проверьте задержки и отметьте файлы; запустите обработку. Результаты с -new появятся в рабочей папке.','eac3to: WAV/FLAC/AC3/E-AC3/DTS. AAC, MKA, MP3, OGG и Opus обрабатываются FFmpeg; M4A — FFmpeg и QAAC. При ненулевой задержке эти форматы перекодируются; MKA сохраняет все аудиопотоки в FLAC. При нулевой задержке файл копируется.']"/>
    </template>
    <template v-else-if="page==='settings'">
     <div class="heading"><div><h1>{{tr("Настройки")}}</h1></div></div>
@@ -288,7 +290,7 @@ onBeforeUnmount(()=>{clearTimeout(noticeTimer);clearTimeout(checkTimer);scanRevi
       <PreferenceSwitch v-model="settings.eac3to_loudness" :label="tr('Измерять громкость (LUFS / True Peak)')" :description="tr('eac3to 4.05+. Выводит интегральную громкость, диапазон громкости и пиковые уровни в журнал обработки. Само измерение не нормализует звук; может увеличить время выполнения.')"/>
       <PreferenceSwitch v-model="settings.eac3to_allow_drc" :label="tr('Применять динамическую компрессию Dolby (DRC)')" :description="tr('eac3to 4.01+. При декодировании AC3 / E-AC3 в WAV, W64 или FLAC учитывает метаданные динамического диапазона. Для сохранения исходной динамики оставьте выключенным.')"/>
       <PreferenceSwitch v-model="settings.eac3to_apply_dialnorm" :label="tr('Применять DialNorm при декодировании')" :description="tr('eac3to 4.01+. Учитывает уровень диалогов AC3 / E-AC3 / TrueHD при декодировании в WAV, W64 или FLAC. Имеет приоритет над сохранением DialNorm для такого декодирования; сжатые дорожки не перекодируются этой настройкой.')"/>
-      <div v-if="eac3toVersionWarning" class="alert" role="status">{{tr(eac3toVersionWarning)}}</div><small class="muted">{{tr("Рекомендуется eac3to 4.05 или новее. Новые параметры проверяются перед обработкой; устаревшие версии не получают неподдерживаемые команды. Для просмотра измерений включите журналы в общих настройках. Настройки не влияют на Audio Sync и FFmpeg.")}}</small></section>
+      <div v-if="eac3toVersionWarning" class="alert" role="status">{{tr(eac3toVersionWarning)}}</div><hr class="preference-divider"/><small class="muted">{{tr("Рекомендуется eac3to 4.05 или новее. Новые параметры проверяются перед обработкой; устаревшие версии не получают неподдерживаемые команды. Для просмотра измерений включите журналы в общих настройках. Настройки не влияют на Audio Sync и FFmpeg.")}}</small></section>
      <section class="panel preferences"><h2><Music :size="18"/> QAAC</h2><div class="audio-settings-grid qaac-settings-grid"><div class="pref-row"><label for="quality">{{tr("TVBR по умолчанию:")}} {{tr(settings.qaac_quality)}}</label><input id="quality" :style="{'--range-fill':(settings.qaac_quality/127*100)+'%'}" type="range" min="0" max="127" v-model.number="settings.qaac_quality"/></div><AppSelect :label="tr('Качество кодировщика QAAC')" :model-value="String(settings.qaac_encoder_quality)" :options="[{value:'0',label:'0 · Быстро'},{value:'1',label:'1 · Баланс'},{value:'2',label:'2 · Максимум'}]" @update:model-value="settings.qaac_encoder_quality=Number($event)"/></div><small class="muted">{{tr("TVBR используется при задержке M4A и как значение по умолчанию при выборе TVBR. Качество алгоритма — для всех операций QAAC. FFmpeg декодирует вход в PCM, QAAC кодирует AAC в M4A. Нужен Apple CoreAudioToolbox соответствующей разрядности; рекомендуется QAAC 2.87+ (исправления длинных путей и зависаний на FLAC), предпочтительно 2.89. Обновление QAAC само по себе не требует изменения TVBR или битрейта.")}}</small></section>
      <section class="panel preferences"><h2><Music :size="18"/> FFmpeg</h2><div class="audio-settings-grid"><div class="pref-row"><label for="mp3-quality">MP3 VBR: {{tr(settings.mp3_quality)}} {{tr("(0 — наилучшее)")}}</label><input id="mp3-quality" type="range" min="0" max="9" v-model.number="settings.mp3_quality" :style="{'--range-fill':(settings.mp3_quality/9*100)+'%'}"/></div><div class="pref-row"><label for="vorbis-quality">OGG Vorbis: {{tr(settings.vorbis_quality)}} {{tr("(10 — наилучшее)")}}</label><input id="vorbis-quality" type="range" min="0" max="10" v-model.number="settings.vorbis_quality" :style="{'--range-fill':(settings.vorbis_quality/10*100)+'%'}"/></div><AppSelect :label="tr('Битрейт AAC / AC3 по умолчанию, кбит/с')" :model-value="String(settings.ffmpeg_bitrate)" :options="[32,40,48,56,64,80,96,112,128,160,192,224,256,320,384,448,512,576,640].map(n=>({value:String(n),label:String(n)}))" @update:model-value="settings.ffmpeg_bitrate=Number($event)"/><label class="pref-row">{{tr("AAC VBR по умолчанию (1–5)")}}<input type="number" min="1" max="5" v-model.number="settings.ffmpeg_aac_quality" placeholder="2"/></label></div><small class="muted">{{tr("MP3 и OGG используют указанные качества при ненулевой задержке. Битрейт и AAC VBR — начальные значения кодирования, ручной выбор имеет приоритет.")}}</small></section>
     </template>

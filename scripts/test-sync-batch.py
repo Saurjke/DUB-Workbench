@@ -95,7 +95,11 @@ try:
         head.get_by_role("button",name="Копировать Delay").click()
         assert page.evaluate("window.__clipboard").splitlines()==["[Dub] Demo Series 01.flac\t-994 мс","[Dub] Demo Series 03.flac\t≈ -995 мс"]
         head.get_by_role("button",name="Передать в список задержек").click()
-        expect(page.locator("textarea").first).to_have_value("-994")
+        expect(page.locator("textarea").first).to_have_value("-994\n—")
+        expect(page.locator(".line-gutter > div")).to_have_count(2)
+        page.get_by_role("button",name="Очистить список",exact=True).click()
+        expect(page.locator("#folder-delay-list")).to_have_value("")
+        page.locator("#folder-delay-list").fill("-994\n—")
         nav("Audio Sync")
         expect(queue).to_have_count(2)
         # Full report is shared with the single-file view, and belongs to the clicked pair.
@@ -105,6 +109,8 @@ try:
         expect(dialog).to_be_visible()
         expect(dialog.locator(".sync-hero strong")).to_contain_text("994")
         expect(dialog.locator(".sync-table-row")).to_have_count(2)
+        dialog.locator(".sync-command-head").get_by_role("combobox").click()
+        page.get_by_text("FFmpeg · FLAC",exact=True).click()
         expect(dialog.locator(".sync-command code")).to_contain_text("Demo Series 01.flac")
         expect(dialog.locator(".sync-command code")).to_contain_text("-map 0:2")
         assert dialog.evaluate("e=>e.scrollHeight>e.clientHeight")
@@ -176,7 +182,7 @@ try:
         page.get_by_role("tab",name="Аудио").click()
         expect(sw).to_have_count(5)
         page.locator(".sidebar-version").click()
-        expect(page.locator(".history-release.current")).to_contain_text("v0.3.29")
+        expect(page.locator(".history-release.current")).to_contain_text("v0.3.30")
         delta=page.locator(".history-release").first.evaluate("""e=>{const p=getComputedStyle(e,'::before'),l=e.parentElement.getBoundingClientRect().left+1;return e.getBoundingClientRect().left+parseFloat(getComputedStyle(e).borderLeftWidth)+parseFloat(p.left)-l}""")
         assert abs(delta)<.5,delta
         assert not errors,errors

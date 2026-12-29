@@ -17,7 +17,7 @@ type Input={path:string;stream:string;streams:Stream[];loading:boolean;error:str
 import type {Report,SyncSettings} from './audioSyncTypes';
 import AudioSyncResult from './AudioSyncResult.vue';
 const props=defineProps<{settings:SyncSettings;ready:boolean}>();
-const emit=defineEmits<{busy:[boolean];transfer:[number|number[]]}>();
+const emit=defineEmits<{busy:[boolean];transfer:[number|(number|null)[]]}>();
 const makeInput=():Input=>({path:'',stream:'',streams:[],loading:false,error:'',revision:0,preferred:'',lastPath:''});
 const inputs=reactive({reference:makeInput(),target:makeInput()});
 const items=[{key:'reference' as const,label:'Оригинал',placeholder:'Путь к эталонной дорожке или видео'},{key:'target' as const,label:'Сравниваемая дорожка',placeholder:'Путь к озвучке или видео'}];

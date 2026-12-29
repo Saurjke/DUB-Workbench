@@ -13,7 +13,7 @@ export const compressions=[{value:'none',label:'Без сжатия'},{value:'de
 export const kinds=[['video','Видео'],['audio','Аудио'],['subtitles','Субтитры'],['chapters','Главы'],['attachment','Вложения'],['destination','Результат']] as const;
 export type Profile={name:string;dirs:Record<string,string>;formats:Record<string,string>;audioLanguages:string;subtitleLanguages:string;audioLanguage:string;subtitleLanguage:string;compression:string;noDate:boolean;toolMode:string;mkvmerge:string};
 export type MuxPreferences={profiles:Profile[];defaultIndex:number;ask:boolean};
-export function newProfile(name='Основной'):Profile{return {name,dirs:Object.fromEntries(kinds.map(([k])=>[k,''])),formats:{video:'',audio:'',subtitles:'',chapters:''},audioLanguages:'rus,eng,jpn,und',subtitleLanguages:'rus,eng,jpn,und',audioLanguage:'und',subtitleLanguage:'und',compression:'none',noDate:false,toolMode:'shared',mkvmerge:''};}
+export function newProfile(name='Основной'):Profile{return {name,dirs:Object.fromEntries(kinds.map(([k])=>[k,''])),formats:{video:'',audio:'',subtitles:'',chapters:''},audioLanguages:'rus,eng,jpn,und',subtitleLanguages:'rus,eng,jpn,und',audioLanguage:'rus',subtitleLanguage:'rus',compression:'none',noDate:false,toolMode:'shared',mkvmerge:''};}
 export function readPreferences():MuxPreferences {
  try{const saved=JSON.parse(localStorage.getItem('dub-mux-settings-v1')??'null');if(saved?.profiles?.length&&saved.profiles[saved.defaultIndex])return saved;
  const prior=JSON.parse(localStorage.getItem('dub-mux-defaults')??'null'),profile=newProfile();

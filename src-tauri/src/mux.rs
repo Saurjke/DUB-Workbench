@@ -82,6 +82,8 @@ pub(crate) struct Request {
     pub(crate) remove_crc: bool,
     pub(crate) add_crc: bool,
     pub(crate) keep_log: bool,
+    pub(crate) require_audio: Option<bool>,
+    pub(crate) filename_template: String,
 }
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub(crate) struct InfoTrack {
@@ -484,6 +486,26 @@ fn filename(p: &str) -> String {
         .to_string_lossy()
         .into_owned()
 }
+// A restricted filename template, not arbitrary mkvmerge arguments.
+fn output_name(template:&str,source:&str,index:usize,info:&Info)->Result<String,String>{
+    if template.trim().is_empty(){return Ok(source.into());}
+    let mut name=template.replace("%source%",source).replace("%index%",&format!("{:02}",index+1));
+    if name.contains("%episode%"){
+        let re=regex::Regex::new(r"(?i)(?:s\d{1,3}e|(?:^|\s)-\s*)(\d{1,4})(?:\b|_)").map_err(|e|e.to_string())?;
+        let ep=re.captures(source).and_then(|c|c.get(1)).ok_or("Не удалось однозначно определить номер серии для шаблона")?;
+        name=name.replace("%episode%",ep.as_str());
+    }
+    if name.contains("%resolution%"){
+        let resolution=info.details["tracks"].as_array().into_iter().flatten().find(|t|t["type"]=="video").and_then(|t|t["properties"]["pixel_dimensions"].as_str()).ok_or("Не удалось определить разрешение для шаблона")?;
+        name=name.replace("%resolution%",resolution);
+    }
+    if name.contains('%')||name.chars().any(|c|c.is_control()||"<>:\"/\\|?*".contains(c))||name.trim().is_empty()||name.ends_with(['.',' '])||name.len()>220{
+        return Err("Недопустимый шаблон имени результата".into());
+    }
+    let base=name.split('.').next().unwrap_or("").to_ascii_uppercase();
+    if ["CON","PRN","AUX","NUL","COM1","COM2","COM3","COM4","COM5","COM6","COM7","COM8","COM9","LPT1","LPT2","LPT3","LPT4","LPT5","LPT6","LPT7","LPT8","LPT9"].contains(&base.as_str()) {return Err("Недопустимый шаблон имени результата".into());}
+    Ok(name)
+}
 fn build_job(r: &Request, i: usize, settings: &Settings) -> Result<Job, String> {
     let v = &r.videos[i];
     let p = path_file(&v.path)?;
@@ -494,10 +516,11 @@ fn build_job(r: &Request, i: usize, settings: &Settings) -> Result<Job, String> 
         .ok_or("Нет имени файла")?
         .to_string_lossy()
         .into_owned();
-    if r.remove_crc {
+    if r.remove_crc || r.add_crc {
         let re = regex::Regex::new(r"(?i)\s*\[[0-9a-f]{8}\]").map_err(|e| e.to_string())?;
         name = re.replace_all(&name, "").into_owned();
     }
+    let name=output_name(&r.filename_template,&name,i,&info)?;
     let output = dest.join(format!("{name}.mkv"));
     let output_str = output.to_string_lossy().into_owned();
     let mut args = vec!["-o".into(), output_str.clone()];
@@ -716,7 +739,7 @@ fn build_job(r: &Request, i: usize, settings: &Settings) -> Result<Job, String> 
             .collect::<Vec<_>>()
             .join(","),
     );
-    let warning = output.exists().then(|| "Результат уже существует".into());
+    let warning = if audio_count==0 && r.require_audio.unwrap_or(true) {Some("Нет аудиодорожек в результате".into())} else {output.exists().then(|| "Результат уже существует".into())};
     Ok(Job {
         input: v.path.clone(),
         output: output_str,
@@ -787,7 +810,7 @@ pub(crate) fn run(
     log: &Log,
 ) -> Result<String, String> {
     if job.warning.is_some() || Path::new(&job.output).exists() {
-        return Err("Результат уже существует".into());
+        return Err(job.warning.clone().unwrap_or_else(||"Результат уже существует".into()));
     }
     if cancel.load(Ordering::Relaxed) {
         return Err("Отменено".into());
@@ -854,6 +877,13 @@ pub(crate) fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn filename_template_validates_and_expands(){
+        let info=Info{tracks:vec![],attachments:vec![],details:serde_json::json!({"tracks":[{"type":"video","properties":{"pixel_dimensions":"1920x1080"}}]})};
+        assert_eq!(output_name("%source% - %episode% [%resolution%]","Demo - 03",2,&info).unwrap(),"Demo - 03 - 03 [1920x1080]");
+        assert_eq!(output_name("%index%","Demo",2,&info).unwrap(),"03");
+        for bad in ["../other","%unknown%","CON","%episode%"]{assert!(output_name(bad,"Demo",0,&info).is_err());}
+    }
     #[test]
     fn progress_protocol() {
         assert_eq!(progress_percent("[mkvmerge] #GUI#progress 37%"), Some(37));

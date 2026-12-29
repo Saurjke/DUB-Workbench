@@ -1,7 +1,7 @@
 use crate::model::{Engine, Settings, Task};
 use std::{
     fs::{self, OpenOptions},
-    io::{self, Read},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
     sync::{
@@ -149,7 +149,7 @@ fn ffmpeg_input(c: &mut Command, task: &Task) {
     ]);
     c.arg("-i")
         .arg(&task.input)
-        .args(["-map", "0:a:0", "-vn", "-sn", "-dn"]);
+        .args(["-map", if task.output.extension().is_some_and(|e| e.eq_ignore_ascii_case("mka")) {"0:a"} else {"0:a:0"}, "-vn", "-sn", "-dn"]);
     if task.delay > 0 {
         c.args(["-af", &format!("adelay={}:all=1", task.delay)]);
     }
@@ -161,6 +161,59 @@ fn ffmpeg_input(c: &mut Command, task: &Task) {
             &format!("atrim=start={seconds}.{fraction:03},asetpts=PTS-STARTPTS"),
         ]);
     }
+}
+// ADTS LC packet delay: retain every original compressed frame, trimming or
+// prefixing only complete frames. Reject unsupported profiles/configurations.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+struct AdtsConfig { frequency:u32, channels:u8 }
+fn adts_frame(r:&mut impl Read)->Result<Option<(AdtsConfig,Vec<u8>)>,String>{
+    let mut h=[0u8;7];
+    if r.read(&mut h[..1]).map_err(|e|e.to_string())?==0{return Ok(None);}
+    r.read_exact(&mut h[1..]).map_err(|e|e.to_string())?;
+    if h[0]!=0xff || h[1]&0xf6!=0xf0 || h[2]>>6!=1 || h[6]&3!=0 {return Err("AAC: поддерживается только обычный ADTS AAC-LC с одним блоком на кадр".into());}
+    let frequency=* [96000,88200,64000,48000,44100,32000,24000,22050,16000,12000,11025,8000,7350].get(((h[2]>>2)&15) as usize).ok_or("AAC: неизвестная частота")?;
+    let channels=((h[2]&1)<<2)|(h[3]>>6);
+    if channels==0||channels>6{return Err("AAC: неподдерживаемая конфигурация каналов".into());}
+    let len=(((h[3]&3) as usize)<<11)|((h[4] as usize)<<3)|((h[5] as usize)>>5);
+    if len<if h[1]&1==0 {9} else {7}{return Err("AAC: некорректная длина кадра".into());}
+    let mut frame=vec![0;len];frame[..7].copy_from_slice(&h);r.read_exact(&mut frame[7..]).map_err(|e|e.to_string())?;
+    Ok(Some((AdtsConfig{frequency,channels},frame)))
+}
+fn raw_aac_delay(task:&Task,temp:&Path,s:&Settings,cancel:&AtomicBool,log:&Log)->Result<(),String>{
+    let cwd=temp.parent().ok_or("Нет папки результата")?;
+    // FFprobe detects HE-AAC signalled inside a nominal LC ADTS header.
+    let probe=Path::new(&s.tools.ffmpeg).with_file_name(if cfg!(windows){"ffprobe.exe"}else{"ffprobe"});
+    let out=cmd(&probe.to_string_lossy(),cwd)?.args(["-v","error","-select_streams","a:0","-show_entries","stream=profile","-of","csv=p=0"]).arg(&task.input).output().map_err(|e|e.to_string())?;
+    if !out.status.success()||String::from_utf8_lossy(&out.stdout).trim()!="LC"{return Err("AAC: режим без перекодирования требует ADTS AAC-LC".into());}
+    let mut input=io::BufReader::new(fs::File::open(&task.input).map_err(|e|e.to_string())?);
+    let (config,first)=adts_frame(&mut input)?.ok_or("AAC: пустой файл")?;
+    let frames=(task.delay.unsigned_abs()*config.frequency as u64+512000)/1024000;
+    let applied=frames as f64*1024000.0/config.frequency as f64;
+    log(format!("AAC: {} кадров, фактический сдвиг {:+.3} ms (без перекодирования исходных пакетов)",frames,if task.delay<0{-applied}else{applied}),false);
+    let mut output=io::BufWriter::new(fs::File::create(temp).map_err(|e|e.to_string())?);
+    if task.delay>0 && frames>0 {
+        let silence=cwd.join("silence.aac");
+        let layout=match config.channels{1=>"mono",2=>"stereo",3=>"3.0",4=>"4.0",5=>"5.0",6=>"5.1",_=>unreachable!()};
+        let mut c=cmd(&s.tools.ffmpeg,cwd)?;
+        c.args(["-n","-f","lavfi","-i",&format!("anullsrc=r={}:cl={layout}",config.frequency),"-c:a","aac","-profile:a","aac_low","-frames:a",&(frames+1).to_string(),"-f","adts"]).arg(&silence);
+        single(c,"FFmpeg AAC silence",cancel,log)?;
+        let mut r=io::BufReader::new(fs::File::open(silence).map_err(|e|e.to_string())?);
+        for _ in 0..frames {if cancel.load(Ordering::Relaxed){return Err("Отменено".into());}
+            let (cfg,bytes)=adts_frame(&mut r)?.ok_or("AAC: недостаточно кадров тишины")?;
+            if cfg!=config{return Err("AAC: несовместимая конфигурация тишины".into());}
+            output.write_all(&bytes).map_err(|e|e.to_string())?;
+        }
+    }
+    let skip=if task.delay<0{frames}else{0};
+    let mut n=0u64;let mut next=Some((config,first));
+    while let Some((cfg,bytes))=next {
+        if cancel.load(Ordering::Relaxed){return Err("Отменено".into());}
+        if cfg!=config{return Err("AAC: параметры меняются внутри файла".into());}
+        if n>=skip{output.write_all(&bytes).map_err(|e|e.to_string())?;}
+        n+=1;next=adts_frame(&mut input)?;
+    }
+    if n<=skip{return Err("AAC: задержка удаляет всю дорожку".into());}
+    output.flush().map_err(|e|e.to_string())
 }
 pub(crate) fn eac_path(c: &mut Command, path: &Path) {
     // eac3to treats unquoted plus as file concatenation, even inside filenames.
@@ -244,6 +297,14 @@ mod eac_option_tests {
     }
 }
 
+// Do not silently drop extra audio streams when exporting a single elementary track.
+fn delay_audio_streams(s: &Settings, cwd: &Path, input: &Path) -> Result<Vec<(String,u64)>,String> {
+    let probe=Path::new(&s.tools.ffmpeg).with_file_name(if cfg!(windows) {"ffprobe.exe"} else {"ffprobe"});
+    let out=cmd(&probe.to_string_lossy(),cwd)?.args(["-v","error","-select_streams","a","-show_entries","stream=codec_name,channels","-of","json"]).arg(input).output().map_err(|e|e.to_string())?;
+    if !out.status.success(){return Err("FFprobe: не удалось прочитать аудиопотоки".into());}
+    let json:serde_json::Value=serde_json::from_slice(&out.stdout).map_err(|e|e.to_string())?;
+    json["streams"].as_array().ok_or("FFprobe: нет аудиопотоков")?.iter().map(|x| Ok((x["codec_name"].as_str().ok_or("FFprobe: неизвестный кодек")?.to_owned(),x["channels"].as_u64().ok_or("FFprobe: неизвестное число каналов")?))).collect()
+}
 fn pipe(
     task: &Task,
     temp: &Path,
@@ -252,6 +313,9 @@ fn pipe(
     log: &Log,
 ) -> Result<(), String> {
     let cwd = temp.parent().ok_or("Некорректный выходной путь")?;
+    if delay_audio_streams(s,cwd,&task.input)?.len()!=1 {
+        return Err("QAAC: требуется один аудиопоток; извлеките нужную дорожку".into());
+    }
     let mut ff = cmd(&s.tools.ffmpeg, cwd)?;
     ffmpeg_input(&mut ff, task);
     ff.args(["-c:a", "pcm_s24le", "-f", "wav", "pipe:1"]);
@@ -363,14 +427,32 @@ pub(crate) fn execute(
         Engine::Ffmpeg => {
             let mut c = cmd(&settings.tools.ffmpeg, folder.path())?;
             ffmpeg_input(&mut c, task);
-            if ext.to_str().unwrap_or("").eq_ignore_ascii_case("mp3") {
-                c.args(["-c:a", "libmp3lame", "-q:a", &settings.mp3_quality.to_string()]);
-            } else {
-                c.args(["-c:a", "libvorbis", "-q:a", &settings.vorbis_quality.to_string()]);
+            match ext.to_string_lossy().to_ascii_lowercase().as_str() {
+                "mp3" => { c.args(["-c:a", "libmp3lame", "-q:a", &settings.mp3_quality.to_string()]); }
+                "aac" => { c.args(["-c:a", "aac", "-b:a", &format!("{}k", settings.ffmpeg_bitrate)]); }
+                "mka" => { c.args(["-c:a", "flac"]); }
+                "opus" => { c.args(["-c:a", "libopus", "-b:a", &format!("{}k", settings.ffmpeg_bitrate)]); }
+                "ogg" => {
+                    let tracks=delay_audio_streams(settings,folder.path(),&task.input)?;
+                    if tracks.len()!=1 {return Err("OGG содержит несколько аудиопотоков".into());}
+                    match tracks[0].0.as_str() {
+                        "opus" => { c.args(["-c:a","libopus","-b:a",&format!("{}k",settings.ffmpeg_bitrate)]); },
+                        "vorbis" => { c.args(["-c:a","libvorbis","-q:a",&settings.vorbis_quality.to_string()]); },
+                        _ => return Err("OGG: неподдерживаемый аудиокодек".into())
+                    }
+                }
+                "ac3" => {
+                    let tracks=delay_audio_streams(settings,folder.path(),&task.input)?;
+                    if tracks.len()!=1 {return Err("AC3: требуется один аудиопоток".into());}
+                    let bitrate=match tracks[0].1 {1=>192,2=>384,3..=6=>640,_=>return Err("AC3: не более 6 каналов; автоматическое сведение отключено".into())};
+                    c.args(["-c:a","ac3","-b:a",&format!("{bitrate}k")]);
+                }
+                _ => return Err("Неподдерживаемый формат FFmpeg для задержки".into()),
             }
             c.arg(&temp);
             single(c, "FFmpeg", cancel, log)?;
         }
+        Engine::RawAac => raw_aac_delay(task,&temp,settings,cancel,log)?,
         Engine::Qaac => pipe(task, &temp, settings, cancel, log)?,
     }
     if cancel.load(Ordering::Relaxed) {
@@ -383,6 +465,42 @@ pub(crate) fn execute(
 mod tests {
     use super::*;
 
+    #[test]
+    #[ignore = "requires installed FFmpeg and FFprobe"]
+    fn batch_ffmpeg_formats_and_ac3(){
+        let s=Settings::for_tool_tests();let d=tempfile::tempdir().unwrap();
+        let log:Log=Arc::new(|_,_|{});
+        for (src_ext,codec,out_ext) in [("aac","aac","aac"),("mka","flac","mka"),("ogg","libvorbis","ogg"),("ogg","libopus","ogg"),("opus","libopus","ac3")]{
+            let src=d.path().join(format!("{codec}.{src_ext}"));let output=d.path().join(format!("{codec}-new.{out_ext}"));
+            let mut c=cmd(&s.tools.ffmpeg,d.path()).unwrap();
+            assert!(c.args(["-f","lavfi","-i","anoisesrc=r=48000","-t","1","-ac","2","-c:a",codec]).arg(&src).output().unwrap().status.success());
+            let task=Task{input:src.clone(),output:output.clone(),folder:String::new(),name:String::new(),delay:-100,engine:Engine::Ffmpeg,warning:None};
+            execute(&task,&s,&AtomicBool::new(false),&log).unwrap();
+            assert!(output.metadata().unwrap().len()>0);
+        }
+    }
+    #[test]
+    #[ignore = "requires installed FFmpeg and FFprobe"]
+    fn raw_aac_roundtrip_keeps_original_frames() {
+        let s=Settings::for_tool_tests();
+        let d=tempfile::tempdir().unwrap();
+        let src=d.path().join("test ! +.aac");
+        let mut c=cmd(&s.tools.ffmpeg,d.path()).unwrap();
+        assert!(c.args(["-f","lavfi","-i","anoisesrc=r=48000","-t","1","-c:a","aac","-ac","2","-f","adts"]).arg(&src).output().unwrap().status.success());
+        let original=fs::read(&src).unwrap();
+        let mut input=original.as_slice();let mut frames=Vec::new();
+        while let Some((_,f))=adts_frame(&mut input).unwrap(){frames.push(f);}
+        let log:Log=Arc::new(|_,_|{});
+        for delay in [-64,64] {
+            let dest=d.path().join(format!("{delay}.aac"));
+            let t=Task{input:src.clone(),output:dest.clone(),folder:String::new(),name:String::new(),delay,engine:Engine::RawAac,warning:None};
+            execute(&t,&s,&AtomicBool::new(false),&log).unwrap();
+            let b=fs::read(dest).unwrap();
+            if delay<0{assert_eq!(b,frames[3..].concat());}
+            else{assert!(b.ends_with(&original));}
+        }
+        assert_eq!(fs::read(src).unwrap(),original);
+    }
     #[test]
     fn copy_preserves_source_and_never_overwrites_result() {
         let root = tempfile::tempdir().unwrap();

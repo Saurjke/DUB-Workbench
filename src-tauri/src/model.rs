@@ -89,6 +89,7 @@ impl Default for Settings {
 pub(crate) enum Engine {
     Eac3to,
     Ffmpeg,
+    RawAac,
     Qaac,
     Copy,
 }
@@ -125,14 +126,17 @@ pub(crate) fn parse_delay(name: &str) -> Option<i64> {
 }
 pub(crate) fn engine_for(ext: &str, delay: i64) -> Option<Engine> {
     let engine = match ext.to_ascii_lowercase().as_str() {
-        "wav" | "flac" | "ac3" | "eac3" | "dts" | "aac" => Engine::Eac3to,
+        "wav" | "w64" | "flac" | "ac3" | "eac3" | "dts" => Engine::Eac3to,
         "m4a" => Engine::Qaac,
-        "mp3" | "ogg" => Engine::Ffmpeg,
+        "mp3" | "ogg" | "opus" | "aac" | "mka" => Engine::Ffmpeg,
         _ => return None,
     };
     Some(if delay == 0 { Engine::Copy } else { engine })
 }
-pub(crate) fn scan(root: &Path) -> Result<Scan, String> {
+#[cfg(test)]
+pub(crate) fn scan(root: &Path) -> Result<Scan, String> { scan_with_mode(root, "auto") }
+pub(crate) fn scan_with_mode(root: &Path, mode: &str) -> Result<Scan, String> {
+    if !["auto", "qaac", "ac3", "packet"].contains(&mode) { return Err("Неизвестный режим задержки".into()); }
     if !root.is_absolute() || !root.is_dir() {
         return Err("Укажите абсолютный путь к существующей папке".into());
     }
@@ -163,14 +167,23 @@ pub(crate) fn scan(root: &Path) -> Result<Scan, String> {
             }
             let path = file.path();
             let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("");
-            let Some(engine) = engine_for(ext, delay) else {
+            let Some(mut engine) = engine_for(ext, delay) else {
                 continue;
             };
             let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
             if stem.is_empty() || stem.to_ascii_lowercase().ends_with("-new") {
                 continue;
             }
-            let output = root.join(format!("{stem}-new.{ext}"));
+            let mut output_ext = ext;
+            if delay != 0 && ["aac","m4a","mka","mp3","ogg","opus"].contains(&ext.to_ascii_lowercase().as_str()) {
+                match mode {
+                    "packet" if ext.eq_ignore_ascii_case("aac") => { engine = Engine::RawAac; },
+                    "qaac" => { engine = Engine::Qaac; output_ext = "m4a"; },
+                    "ac3" => { engine = Engine::Ffmpeg; output_ext = "ac3"; },
+                    _ => {}
+                }
+            }
+            let output = root.join(format!("{stem}-new.{output_ext}"));
             let warning = output.exists().then(|| "Результат уже существует".into());
             result.tasks.push(Task {
                 input: path,
@@ -240,8 +253,20 @@ mod tests {
     fn engines() {
         assert_eq!(engine_for("M4A", 100), Some(Engine::Qaac));
         assert_eq!(engine_for("mp3", -100), Some(Engine::Ffmpeg));
+        assert_eq!(engine_for("AAC", -550), Some(Engine::Ffmpeg));
+        assert_eq!(engine_for("mka", 550), Some(Engine::Ffmpeg));
         assert_eq!(engine_for("AC3", 0), Some(Engine::Copy));
         assert_eq!(engine_for("thd", 20), None);
+    }
+    #[test]
+    fn batch_formats_and_modes(){
+        let d=tempfile::tempdir().unwrap();
+        let p=d.path().join("-550");fs::create_dir(&p).unwrap();
+        for f in ["aac","mka","ogg","flac"]{fs::write(p.join(format!("episode-{f}.{f}")),b"x").unwrap();}
+        let a=scan_with_mode(d.path(),"auto").unwrap();assert_eq!(a.tasks.len(),4);
+        let b=scan_with_mode(d.path(),"qaac").unwrap();assert_eq!(b.tasks.iter().filter(|t|t.engine==Engine::Qaac).count(),3);
+        let c=scan_with_mode(d.path(),"ac3").unwrap();assert_eq!(c.tasks.iter().filter(|t|t.output.extension().unwrap()=="ac3").count(),3);
+        let e=scan_with_mode(d.path(),"packet").unwrap();assert_eq!(e.tasks.iter().filter(|t|t.engine==Engine::RawAac).count(),1);
     }
     #[test]
     fn collision_and_skip() {

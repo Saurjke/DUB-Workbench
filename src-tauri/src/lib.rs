@@ -88,8 +88,8 @@ fn open_tool_update(tool: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn scan_folders(root: String) -> Result<Scan, String> {
-    tauri::async_runtime::spawn_blocking(move || model::scan(Path::new(&root)))
+async fn scan_folders(root: String, mode: Option<String>) -> Result<Scan, String> {
+    tauri::async_runtime::spawn_blocking(move || model::scan_with_mode(Path::new(&root), mode.as_deref().unwrap_or("auto")))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -114,6 +114,7 @@ async fn run_tasks(
     app: AppHandle,
     state: State<'_, Arc<Runner>>,
     root: String,
+    mode: Option<String>,
     selected: Vec<String>,
     settings: Settings,
 ) -> Result<(), String> {
@@ -121,7 +122,7 @@ async fn run_tasks(
     tauri::async_runtime::spawn_blocking(move || {
         let cancelled = guard.cancellation();
         settings.validate()?;
-        let plan = model::scan(Path::new(&root))?;
+        let plan = model::scan_with_mode(Path::new(&root), mode.as_deref().unwrap_or("auto"))?;
         let ids: HashSet<_> = selected.into_iter().collect();
         let tasks: Vec<_> = plan
             .tasks
@@ -135,7 +136,7 @@ async fn run_tasks(
         for t in &tasks {
             let ok = match t.engine {
                 Engine::Eac3to => available[0],
-                Engine::Ffmpeg => available[1],
+                Engine::Ffmpeg | Engine::RawAac => available[1],
                 Engine::Qaac => available[1] && available[2],
                 Engine::Copy => true,
             };
