@@ -68,20 +68,16 @@ try:
         expect(page.locator(".sync-hero strong")).to_contain_text("1")
         expect(page.locator(".sync-table-row")).to_have_count(2)
         assert page.evaluate("window.__requests.find(r=>r.cmd==='audio_sync_analyze').args.targetStream")==3
-        page.locator(".sync-command-head").get_by_role("combobox").click()
-        page.get_by_role("option",name="FFmpeg · FLAC").click()
-        assert "-map 0:3" in page.locator(".sync-command code").inner_text()
-        assert "adelay=1452:all=1" in page.locator(".sync-command code").inner_text()
+        expect(page.locator(".sync-command-head")).to_have_count(0)
         for w in [930,1240,1920]:
             page.set_viewport_size({"width":w,"height":850})
             assert page.locator("main").evaluate("(e)=>e.scrollWidth<=e.clientWidth+1"),w
-            buttons=page.locator(".sync-command-actions button")
-            assert buttons.count()==2
-            first,second=[buttons.nth(i).bounding_box() for i in range(2)]
-            assert abs(first["y"]-second["y"])<1 and second["x"]>=first["x"]+first["width"],w
-            assert buttons.nth(1).evaluate("(e)=>e.classList.contains('secondary')"),w
+            transfer=page.locator(".sync-transfer button")
+            assert transfer.count()==1
+            assert abs(transfer.bounding_box()["x"]-page.locator(".sync-transfer").bounding_box()["x"])<2,w
         page.get_by_role("button",name="Карта расхождений").click()
         expect(page.locator(".heat-track")).to_be_visible()
+        assert page.locator(".heat-track").bounding_box()["height"]==150
         page.get_by_role("button",name="График",exact=True).click()
         page.get_by_role("button",name="Приблизить замеры").click()
         expect(page.get_by_role("button",name="Показать ноль")).to_be_visible()
@@ -110,9 +106,6 @@ try:
         expect(page.get_by_text("9 из 13 · охват 90%",exact=True)).to_be_visible()
         expect(page.locator(".sync-table-row")).to_have_count(13)
         assert page.get_by_text("Не подтверждён",exact=True).count()==4
-        page.locator(".sync-command-head").get_by_role("combobox").click()
-        page.get_by_role("option",name="FFmpeg · FLAC").click()
-        assert "atrim=start=0.995" in page.locator(".sync-command code").inner_text()
         expect(page.get_by_role("button",name="Передать в список задержек")).to_be_enabled()
         for mode in ["outlier","provisional"]:
             page.evaluate("mode=>window.syncMode=mode",mode)
@@ -122,7 +115,7 @@ try:
             assert page.locator(".sync-plot polyline").get_attribute("points").count(" ")==8
             page.locator(".sync-dot.outlier").hover()
             expect(page.get_by_role("tooltip")).to_contain_text("797")
-            expect(page.locator(".sync-command")).to_have_count(1 if mode=="outlier" else 0)
+            expect(page.locator(".sync-transfer")).to_have_count(1 if mode=="outlier" else 0)
         page.evaluate("window.syncMode='waveform'")
         analyze.click()
         expect(page.locator(".sync-hero strong")).to_contain_text("994")
@@ -135,12 +128,11 @@ try:
         analyze.click()
         expect(page.get_by_text("Нестандартный темп",exact=True)).to_be_visible()
         expect(page.get_by_text("R² 0.9998",exact=False)).to_be_visible()
-        assert "atempo=1.0073949" in page.locator(".sync-command code").inner_text()
         expect(page.get_by_role("button",name="Передать в список задержек")).to_be_disabled()
         page.evaluate("window.syncMode='uncertain'")
         analyze.click()
         expect(page.locator(".sync-hero strong")).to_contain_text("Не определена")
-        expect(page.locator(".sync-command")).to_have_count(0)
+        expect(page.locator(".sync-transfer")).to_have_count(0)
         page.locator("#sync-target").fill("D:/broken.mka")
         expect(page.locator(".sync-error")).to_contain_text("No audio")
         expect(analyze).to_be_disabled()
@@ -175,7 +167,7 @@ try:
         version_button.click()
         assert normal==geometry()
         expect(page.get_by_role("heading",name="История обновлений",exact=True)).to_be_visible()
-        expect(page.locator(".history-release").first).to_contain_text("v0.3.30")
+        expect(page.locator(".history-release").first).to_contain_text("v0.3.31")
         expect(page.locator(".history-release.current")).to_have_count(1)
         assert page.locator(".history-release").count()>=20
         titles=page.locator(".history-release h2").all_text_contents()

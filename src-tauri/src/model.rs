@@ -90,6 +90,7 @@ pub(crate) enum Engine {
     Eac3to,
     Ffmpeg,
     RawAac,
+    RawMp3,
     Qaac,
     Copy,
 }
@@ -136,7 +137,7 @@ pub(crate) fn engine_for(ext: &str, delay: i64) -> Option<Engine> {
 #[cfg(test)]
 pub(crate) fn scan(root: &Path) -> Result<Scan, String> { scan_with_mode(root, "auto") }
 pub(crate) fn scan_with_mode(root: &Path, mode: &str) -> Result<Scan, String> {
-    if !["auto", "qaac", "ac3", "packet"].contains(&mode) { return Err("Неизвестный режим задержки".into()); }
+    if !["auto", "qaac", "ac3", "packet", "native", "lossless", "recode"].contains(&mode) { return Err("Неизвестный режим задержки".into()); }
     if !root.is_absolute() || !root.is_dir() {
         return Err("Укажите абсолютный путь к существующей папке".into());
     }
@@ -175,16 +176,27 @@ pub(crate) fn scan_with_mode(root: &Path, mode: &str) -> Result<Scan, String> {
                 continue;
             }
             let mut output_ext = ext;
-            if delay != 0 && ["aac","m4a","mka","mp3","ogg","opus"].contains(&ext.to_ascii_lowercase().as_str()) {
+            let mut warning = None;
+            if delay != 0 {
+                let native = engine == Engine::Eac3to;
+                let raw = match ext.to_ascii_lowercase().as_str() {
+                    "aac" => Some(Engine::RawAac),
+                    "mp3" => Some(Engine::RawMp3),
+                    _ => None,
+                };
                 match mode {
-                    "packet" if ext.eq_ignore_ascii_case("aac") => { engine = Engine::RawAac; },
+                    "native" if native => {},
+                    "packet" | "lossless" if raw.is_some() => engine = raw.unwrap(),
+                    "lossless" if native => {},
+                    "native" | "packet" | "lossless" => warning = Some("Формат не поддерживается выбранным режимом; перекодирование отключено".into()),
                     "qaac" => { engine = Engine::Qaac; output_ext = "m4a"; },
                     "ac3" => { engine = Engine::Ffmpeg; output_ext = "ac3"; },
+                    "recode" if native => warning = Some("Выберите QAAC, AC3 или режим eac3to для этого формата".into()),
                     _ => {}
                 }
             }
             let output = root.join(format!("{stem}-new.{output_ext}"));
-            let warning = output.exists().then(|| "Результат уже существует".into());
+            if output.exists() { warning = Some("Результат уже существует".into()); }
             result.tasks.push(Task {
                 input: path,
                 output,
@@ -262,11 +274,17 @@ mod tests {
     fn batch_formats_and_modes(){
         let d=tempfile::tempdir().unwrap();
         let p=d.path().join("-550");fs::create_dir(&p).unwrap();
-        for f in ["aac","mka","ogg","flac"]{fs::write(p.join(format!("episode-{f}.{f}")),b"x").unwrap();}
-        let a=scan_with_mode(d.path(),"auto").unwrap();assert_eq!(a.tasks.len(),4);
-        let b=scan_with_mode(d.path(),"qaac").unwrap();assert_eq!(b.tasks.iter().filter(|t|t.engine==Engine::Qaac).count(),3);
-        let c=scan_with_mode(d.path(),"ac3").unwrap();assert_eq!(c.tasks.iter().filter(|t|t.output.extension().unwrap()=="ac3").count(),3);
+        for f in ["aac","mka","ogg","flac","mp3"]{fs::write(p.join(format!("episode-{f}.{f}")),b"x").unwrap();}
+        let a=scan_with_mode(d.path(),"auto").unwrap();assert_eq!(a.tasks.len(),5);
+        let b=scan_with_mode(d.path(),"qaac").unwrap();assert_eq!(b.tasks.iter().filter(|t|t.engine==Engine::Qaac).count(),5);
+        let c=scan_with_mode(d.path(),"ac3").unwrap();assert_eq!(c.tasks.iter().filter(|t|t.output.extension().unwrap()=="ac3").count(),5);
         let e=scan_with_mode(d.path(),"packet").unwrap();assert_eq!(e.tasks.iter().filter(|t|t.engine==Engine::RawAac).count(),1);
+        assert_eq!(e.tasks.iter().filter(|t|t.engine==Engine::RawMp3).count(),1);
+        assert_eq!(e.tasks.iter().filter(|t|t.warning.is_none()).count(),2);
+        let l=scan_with_mode(d.path(),"lossless").unwrap();
+        assert_eq!(l.tasks.iter().filter(|t|t.warning.is_none()).count(),3);
+        let n=scan_with_mode(d.path(),"native").unwrap();
+        assert_eq!(n.tasks.iter().filter(|t|t.warning.is_none()).count(),1);
     }
     #[test]
     fn collision_and_skip() {

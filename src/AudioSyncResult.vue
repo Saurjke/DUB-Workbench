@@ -3,7 +3,6 @@ import {t as tr} from './i18n';
 
 import {computed,ref,watch,onBeforeUnmount} from 'vue';
 import {Activity,AlertCircle,Check,Clock,Copy,FolderPlus,Gauge,ListChecks,ZoomIn,ZoomOut,ChartNoAxesCombined,Grid2X2} from 'lucide-vue-next';
-import AppSelect from './AppSelect.vue';
 import type {Report,SyncSettings} from './audioSyncTypes';
 const props=defineProps<{report:Report;settings:SyncSettings;targetPath:string;targetStream:number;targetStreamCount:number;transferDisabled?:boolean;inDialog?:boolean}>();
 const emit=defineEmits<{transfer:[number]}>();
@@ -30,15 +29,6 @@ const recommendation=computed(()=>{
  if(r.delay_ms===0)return 'Сдвиг не требуется в пределах точности измерения.';
  return r.delay_ms>0?'Добавить задержку к сравниваемой дорожке.':'Убрать время в начале сравниваемой дорожки.';
 });
-const commandKind=ref('ffmpeg');
-
-const quote=(s:string)=>'"'+s.replaceAll('"','')+'"';
-const audioExt=computed(()=>props.targetPath.trim().split('.').pop()?.toLowerCase()??'');
-const elementary=computed(()=>props.targetStreamCount===1&&String(props.targetStream)==='0'&&['wav','w64','flac','ac3','eac3','dts','aac','mp3','ogg','opus'].includes(audioExt.value));
-const commandOptions=computed(()=>[...(result.value.status==='constant'?[{value:'batch',label:tr('Пакетная задержка · по формату')}]:[]),{value:'ffmpeg',label:'FFmpeg · FLAC'},...(props.settings.tools.qaac?[{value:'qaac',label:'FFmpeg + QAAC · M4A'}]:[]),...(elementary.value&&result.value?.status==='constant'?[{value:'mkvmerge',label:'MKVToolNix · MKA'},...(['wav','w64','flac','ac3','eac3','dts'].includes(audioExt.value)&&result.value.delay_ms!==0?[{value:'eac3to',label:'eac3to · Задержка'}]:[])]:[])]);
-const suggestedCommand=computed(()=>commandOptions.value.some(o=>o.value==='eac3to')?'eac3to':result.value.status==='constant'?'batch':'ffmpeg');
-watch(suggestedCommand,value=>commandKind.value=value,{immediate:true});
-watch(result,()=>commandKind.value=suggestedCommand.value);
 const heatView=ref(false);
 const heatPoints=computed(()=>{
  const points=result.value.points,refDelay=result.value.delay_ms??result.value.provisional_delay_ms;
@@ -48,19 +38,6 @@ const heatPoints=computed(()=>{
   const delta=p.delay_ms-(baseline+(result.value.status==='drift'&&result.value.tempo? p.time_ms*(1-result.value.tempo):0));
   return {point:p,x:100*p.time_ms/Math.max(1,result.value.reference_ms),delta,color:!p.accepted&&!p.outlier?'var(--muted)':p.outlier?'#e77b7b':Math.abs(delta)<=10?'var(--accent)':Math.abs(delta)<=40?'#e9bc75':'#e77b7b'};
  });
-});
-const ffmpegParams=computed(()=>{
- const r=result.value;if(!r||r.delay_ms===null)return '';
- const filters:string[]=[];
- if(r.status==='drift'&&r.tempo!==null)filters.push('atempo='+r.tempo.toFixed(7));
- if(r.delay_ms>0)filters.push('adelay='+r.delay_ms+':all=1');
- if(r.delay_ms<0)filters.push('atrim=start='+(-r.delay_ms/1000).toFixed(3),'asetpts=PTS-STARTPTS');
- const source=quote(props.targetPath.trim());
- if(commandKind.value==='mkvmerge')return quote(props.settings.tools.mkvmerge)+' -o "synced.mka" --sync 0:'+r.delay_ms+' '+source;
- if(commandKind.value==='eac3to')return quote(props.settings.tools.eac3to)+' '+source+' "synced.'+audioExt.value+'" '+(r.delay_ms>0?'+':'')+r.delay_ms+'ms'+(props.settings.keep_dialnorm&&['ac3','eac3'].includes(audioExt.value)?' -keepdialnorm':'');
- const base=quote(props.settings.tools.ffmpeg)+' -n -i '+source+' -map 0:'+String(props.targetStream)+(filters.length?' -af '+quote(filters.join(',')):'');
- if(commandKind.value==='qaac')return base+' -c:a pcm_s24le -f wav - | '+quote(props.settings.tools.qaac)+' --tvbr '+props.settings.qaac_quality+' --quality '+props.settings.qaac_encoder_quality+' --ignorelength -o "synced.m4a" -';
- return base+' -c:a flac "synced.flac"';
 });
 async function copy(value:string,key:string){
  try{
@@ -147,12 +124,7 @@ onBeforeUnmount(()=>clearTimeout(copyTimer));
     <div role="row" class="sync-table-head"><span role="columnheader">{{tr("Таймкод")}}</span><span role="columnheader">Delay</span><span role="columnheader">{{tr("Корреляция")}}</span><span role="columnheader">{{tr("Замер")}}</span></div>
     <div v-for="(p,i) in result.points" :key="i" role="row" class="sync-table-row"><span role="cell">{{tr(time(p.time_ms))}}</span><span role="cell">{{tr((p.accepted||p.outlier)?signed(p.delay_ms)+' мс':'—')}}</span><span role="cell">{{tr(percentScore(p.score))}}</span><span role="cell" :class="p.accepted?'sync-ok':'sync-warn'">{{tr(p.outlier?(reliable?'Выброс · перепроверен':'Подозрительный'):p.accepted?(p.waveform?'Форма волны':p.fine?'Уточнённый':'Грубый'):'Не подтверждён')}}</span></div>
    </div>
-   <div v-if="reliable" class="sync-command">
-    <div class="sync-command-head"><AppSelect v-model="commandKind" :label="tr('Способ применения задержки')" :options="commandOptions"/><span class="spacer"/><div class="sync-command-actions"><button v-if="commandKind!=='batch'" class="secondary" @click="copy(ffmpegParams,'command')"><component :is="copied==='command'?Check:Copy" :size="16"/> {{tr(copied==='command'?'Скопировано':'Копировать')}}</button><button class="secondary" :disabled="result.status==='drift'||transferDisabled" :title="tr(result.status==='drift'?'Сначала исправьте скорость: список задержек не меняет темп':'')" @click="emit('transfer',result.delay_ms!)"><FolderPlus :size="17"/> {{tr("Передать в список задержек")}}</button></div></div>
-    <h3 v-if="commandKind!=='batch'">{{tr("Пример команды для отдельной дорожки")}}</h3>
-    <small class="muted">{{tr(result.status==='drift'?'Сначала исправьте скорость, затем Delay.':suggestedCommand==='eac3to'?'Для этой дорожки рекомендуется eac3to. Можно передать Delay в список папок и выполнить пакетную обработку.':'Для контейнера или формата, не поддерживаемого eac3to, используйте пакетную задержку или задайте Delay в MKV Merge без перекодирования. Выберите FFmpeg для создания отдельной FLAC-дорожки.')}}</small><code v-if="commandKind!=='batch'">{{tr(ffmpegParams)}}</code><small v-if="commandKind!=='batch'" class="muted">{{tr("Команда для создания отдельной дорожки (не запускается автоматически). Для MKV с несколькими дорожками используйте значение Delay в MKV Merge. Перед запуском убедитесь, что имя результата свободно.")}}</small>
-    <small v-if="result.status==='drift'&&!inDialog" class="muted">{{tr("Список задержек не меняет темп; используйте команду с atempo. Передаётся задержка после коррекции скорости.")}}</small>
-   </div>
+   <div v-if="reliable" class="sync-transfer"><button class="secondary" :disabled="result.status==='drift'||transferDisabled" :title="tr(result.status==='drift'?'Сначала исправьте скорость: список задержек не меняет темп':'')" @click="emit('transfer',result.delay_ms!)"><FolderPlus :size="17"/> {{tr("Передать в список задержек")}}</button></div>
   </div>
  </section>
 </template>
@@ -172,5 +144,5 @@ onBeforeUnmount(()=>clearTimeout(copyTimer));
 .sync-algorithm{display:flex;gap:12px;padding:16px;border:1px solid color-mix(in srgb,var(--dub-c-e9bc75) 25%,var(--border));background:color-mix(in srgb,var(--dub-c-e9bc75) 8%,var(--panel));border-radius:8px;font-size:13px;line-height:1.55}.sync-algorithm>svg{color:var(--dub-c-e9bc75);flex-shrink:0}.sync-algorithm strong{color:var(--dub-c-e9bc75)}.sync-algorithm p{margin:6px 0 0;color:var(--muted)}
 .sync-dot.outlier span,.sync-chart-legend .outlier-legend{background:var(--dub-c-e9bc75);width:10px;height:10px;border-radius:1px;transform:rotate(45deg)}
 .sync-neutral{border-color:var(--accent)}
-.sync-chart-controls{display:flex;gap:8px;margin-left:auto;flex-wrap:wrap}.sync-chart-controls .sync-chart-zoom{margin-left:0;padding:7px 10px}.sync-heat{display:grid;gap:12px;padding:8px 4px}.heat-key{display:flex;gap:16px;flex-wrap:wrap;font-size:12px;color:var(--muted)}.heat-key span{display:flex;align-items:center;gap:6px}.heat-key i{width:12px;height:12px;border-radius:3px}.heat-track{height:60px;background:var(--panel);border:1px solid var(--border);border-radius:8px;position:relative}.heat-track button{position:absolute;top:8px;bottom:8px;width:13px;padding:0;transform:translateX(-50%);border-radius:4px}.sync-heat-axis{display:flex;justify-content:space-between;font-size:11px}
+.sync-chart-controls{display:flex;gap:8px;margin-left:auto;flex-wrap:wrap}.sync-chart-controls .sync-chart-zoom{margin-left:0;padding:7px 10px}.sync-heat{display:grid;gap:12px;padding:8px 4px}.heat-key{display:flex;gap:16px;flex-wrap:wrap;font-size:12px;color:var(--muted)}.heat-key span{display:flex;align-items:center;gap:6px}.heat-key i{width:12px;height:12px;border-radius:3px}.heat-track{height:150px;background:var(--panel);border:1px solid var(--border);border-radius:8px;position:relative}.heat-track button{position:absolute;top:8px;bottom:8px;width:13px;padding:0;transform:translateX(-50%);border-radius:4px}.sync-heat-axis{display:flex;justify-content:space-between;font-size:11px}
 </style>

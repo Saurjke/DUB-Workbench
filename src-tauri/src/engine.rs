@@ -1,7 +1,7 @@
 use crate::model::{Engine, Settings, Task};
 use std::{
     fs::{self, OpenOptions},
-    io::{self, Read, Write},
+    io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
     sync::{
@@ -214,6 +214,95 @@ fn raw_aac_delay(task:&Task,temp:&Path,s:&Settings,cancel:&AtomicBool,log:&Log)-
     }
     if n<=skip{return Err("AAC: задержка удаляет всю дорожку".into());}
     output.flush().map_err(|e|e.to_string())
+}
+// MPEG Layer III packets: never re-encode source audio. Avoid cutting into
+// a bit reservoir, and discard obsolete Xing/Info/VBRI seek metadata.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Mp3Config { rate:u32, channels:u8, samples:u32 }
+struct Mp3Frame { config:Mp3Config, bitrate:u32, independent:bool, metadata:bool, bytes:Vec<u8> }
+fn mp3_bounds(r:&mut (impl Read+Seek))->Result<u64,String>{
+    let end=r.seek(SeekFrom::End(0)).map_err(|e|e.to_string())?;
+    r.seek(SeekFrom::Start(0)).map_err(|e|e.to_string())?;
+    let mut tag=[0;10];
+    r.read_exact(&mut tag).map_err(|e|e.to_string())?;
+    let start=if &tag[..3]==b"ID3" {
+        if tag[6..10].iter().any(|b|b&128!=0){return Err("MP3: invalid ID3 size".into());}
+        10+tag[6..10].iter().fold(0u64,|n,b|n*128+*b as u64)+if tag[3]==4&&tag[5]&16!=0{10}else{0}
+    }else{0};
+    let mut limit=end;
+    if end>=128 {
+        r.seek(SeekFrom::Start(end-128)).map_err(|e|e.to_string())?;
+        let mut marker=[0;3];r.read_exact(&mut marker).map_err(|e|e.to_string())?;
+        if &marker==b"TAG"{limit-=128;}
+    }
+    if start>=limit{return Err("MP3: empty audio".into());}
+    r.seek(SeekFrom::Start(start)).map_err(|e|e.to_string())?;
+    Ok(limit)
+}
+fn mp3_frame(r:&mut (impl Read+Seek),end:u64)->Result<Option<Mp3Frame>,String>{
+    let pos=r.stream_position().map_err(|e|e.to_string())?;
+    if pos==end{return Ok(None);}
+    if pos+4>end{return Err("MP3: incomplete frame".into());}
+    let mut h=[0;4];r.read_exact(&mut h).map_err(|e|e.to_string())?;
+    let version=(h[1]>>3)&3;
+    let rate_index=((h[2]>>2)&3) as usize;
+    let rate_base=* [44100,48000,32000].get(rate_index).ok_or("MP3: invalid sample rate")?;
+    if h[0]!=255||h[1]&224!=224||version==1||(h[1]>>1)&3!=1{return Err("MP3: expected MPEG Layer III frames".into());}
+    let rate=rate_base/if version==3{1}else if version==2{2}else{4};
+    let table=if version==3{[0,32,40,48,56,64,80,96,112,128,160,192,224,256,320,0]}else{[0,8,16,24,32,40,48,56,64,80,96,112,128,144,160,0]};
+    let bitrate=table[(h[2]>>4) as usize];
+    if bitrate==0{return Err("MP3: free-format or invalid bitrate".into());}
+    let len=((if version==3{144000}else{72000})*bitrate/rate+((h[2]>>1)&1) as u32) as usize;
+    let channels=if h[3]>>6==3{1}else{2};
+    let side=4+if h[1]&1==0{2}else{0};
+    let side_len=if version==3{if channels==1{17}else{32}}else if channels==1{9}else{17};
+    if len<side+side_len||pos+len as u64>end{return Err("MP3: invalid frame length".into());}
+    let mut bytes=vec![0;len];bytes[..4].copy_from_slice(&h);r.read_exact(&mut bytes[4..]).map_err(|e|e.to_string())?;
+    let independent=bytes[side]==0&&(version!=3||bytes[side+1]&128==0);
+    let marker=bytes.get(side+side_len..side+side_len+4);
+    let metadata=marker==Some(b"Xing")||marker==Some(b"Info")||bytes.get(36..40)==Some(b"VBRI");
+    Ok(Some(Mp3Frame{config:Mp3Config{rate,channels,samples:if version==3{1152}else{576}},bitrate,independent,metadata,bytes}))
+}
+fn raw_mp3_delay(task:&Task,temp:&Path,s:&Settings,cancel:&AtomicBool,log:&Log)->Result<(),String>{
+    let cwd=temp.parent().ok_or("MP3: no output folder")?;
+    let mut input=io::BufReader::new(fs::File::open(&task.input).map_err(|e|e.to_string())?);
+    let end=mp3_bounds(&mut input)?;
+    let mut first=mp3_frame(&mut input,end)?.ok_or("MP3: empty file")?;
+    if first.metadata{first=mp3_frame(&mut input,end)?.ok_or("MP3: no audio after metadata")?;}
+    let config=first.config;
+    let frame_ms=config.samples as f64*1000.0/config.rate as f64;
+    let frames=(task.delay.unsigned_abs() as f64/frame_ms).round() as u64;
+    let mut out=io::BufWriter::new(fs::File::create(temp).map_err(|e|e.to_string())?);
+    if task.delay>0&&frames>0 {
+        if !first.independent{return Err("MP3: source starts with a dependent frame".into());}
+        let silence=cwd.join("silence.mp3");
+        let mut c=cmd(&s.tools.ffmpeg,cwd)?;
+        c.args(["-n","-f","lavfi","-i",&format!("anullsrc=r={}:cl={}",config.rate,if config.channels==1{"mono"}else{"stereo"}),"-c:a","libmp3lame","-b:a",&format!("{}k",first.bitrate),"-reservoir","0","-write_xing","0","-id3v2_version","0","-frames:a",&(frames+2).to_string()]).arg(&silence);
+        single(c,"FFmpeg MP3 silence",cancel,log)?;
+        let mut r=io::BufReader::new(fs::File::open(silence).map_err(|e|e.to_string())?);
+        let limit=mp3_bounds(&mut r)?;
+        for _ in 0..frames{
+            if cancel.load(Ordering::Relaxed){return Err("Отменено".into());}
+            let f=mp3_frame(&mut r,limit)?.ok_or("MP3: insufficient silence frames")?;
+            if f.config!=config||f.metadata{return Err("MP3: incompatible silence".into());}
+            out.write_all(&f.bytes).map_err(|e|e.to_string())?;
+        }
+    }
+    let skip=if task.delay<0{frames}else{0};
+    let mut n=0u64;let mut written=0u64;let mut actual=0u64;let mut next=Some(first);
+    while let Some(f)=next{
+        if cancel.load(Ordering::Relaxed){return Err("Отменено".into());}
+        if f.config!=config||f.metadata{return Err("MP3: changing parameters or unexpected metadata".into());}
+        if n>=skip&&written==0&&task.delay<0&&skip>0&&(n-skip) as f64*frame_ms>100.0{return Err("MP3: no independent frame within 100 ms of requested cut; choose re-encoding".into());}
+        if n>=skip&&(written>0||task.delay>=0||skip==0||f.independent){
+            if written==0{actual=n;}
+            out.write_all(&f.bytes).map_err(|e|e.to_string())?;written+=1;
+        }
+        n+=1;next=mp3_frame(&mut input,end)?;
+    }
+    if written==0{return Err("MP3: no audio remains after requested cut".into());}
+    log(format!("MP3: actual packet shift {:+.3} ms; source audio frames copied, seek/gapless metadata omitted",if task.delay<0{-(actual as f64)*frame_ms}else{frames as f64*frame_ms}),false);
+    out.flush().map_err(|e|e.to_string())
 }
 pub(crate) fn eac_path(c: &mut Command, path: &Path) {
     // eac3to treats unquoted plus as file concatenation, even inside filenames.
@@ -453,6 +542,7 @@ pub(crate) fn execute(
             single(c, "FFmpeg", cancel, log)?;
         }
         Engine::RawAac => raw_aac_delay(task,&temp,settings,cancel,log)?,
+        Engine::RawMp3 => raw_mp3_delay(task,&temp,settings,cancel,log)?,
         Engine::Qaac => pipe(task, &temp, settings, cancel, log)?,
     }
     if cancel.load(Ordering::Relaxed) {
@@ -498,6 +588,30 @@ mod tests {
             let b=fs::read(dest).unwrap();
             if delay<0{assert_eq!(b,frames[3..].concat());}
             else{assert!(b.ends_with(&original));}
+        }
+        assert_eq!(fs::read(src).unwrap(),original);
+    }
+    #[test]
+    #[ignore = "requires FFmpeg"]
+    fn raw_mp3_roundtrip_keeps_audio_frames() {
+        let s=Settings::for_tool_tests();
+        let d=tempfile::tempdir().unwrap();
+        let src=d.path().join("test ! +.mp3");
+        let mut c=cmd(&s.tools.ffmpeg,d.path()).unwrap();
+        assert!(c.args(["-f","lavfi","-i","anoisesrc=r=48000","-t","1","-c:a","libmp3lame","-ac","2","-reservoir","0"]).arg(&src).output().unwrap().status.success());
+        let original=fs::read(&src).unwrap();
+        let mut r=io::Cursor::new(&original);let limit=mp3_bounds(&mut r).unwrap();let mut frames=Vec::new();
+        while let Some(f)=mp3_frame(&mut r,limit).unwrap(){if !f.metadata{frames.push(f.bytes);}}
+        let log:Log=Arc::new(|_,_|{});
+        for delay in [-72,72] {
+            let dest=d.path().join(format!("{delay}.mp3"));
+            let t=Task{input:src.clone(),output:dest.clone(),folder:String::new(),name:String::new(),delay,engine:Engine::RawMp3,warning:None};
+            execute(&t,&s,&AtomicBool::new(false),&log).unwrap();
+            let b=fs::read(&dest).unwrap();
+            if delay<0{assert_eq!(b,frames[3..].concat());}
+            else{assert!(b.ends_with(&frames.concat()));}
+            let mut probe=cmd(&s.tools.ffmpeg,d.path()).unwrap();
+            assert!(probe.args(["-v","error","-xerror","-i"]).arg(&dest).args(["-f","null","-"]).output().unwrap().status.success());
         }
         assert_eq!(fs::read(src).unwrap(),original);
     }

@@ -136,7 +136,7 @@ async fn run_tasks(
         for t in &tasks {
             let ok = match t.engine {
                 Engine::Eac3to => available[0],
-                Engine::Ffmpeg | Engine::RawAac => available[1],
+                Engine::Ffmpeg | Engine::RawAac | Engine::RawMp3 => available[1],
                 Engine::Qaac => available[1] && available[2],
                 Engine::Copy => true,
             };

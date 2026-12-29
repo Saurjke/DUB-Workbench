@@ -36,7 +36,7 @@ In batch mode, reference and alternate tracks are displayed in aligned columns. 
 
 ![Individual pair report](docs/assets/audio-sync-batch-detail.png)
 
-Audio alone cannot reliably reveal the actual video frame rate. Relative tempo estimates and precision indicators are not guarantees; different edits and weak matches may require manual verification. Correction commands are not executed automatically.
+Audio alone cannot reliably reveal the actual video frame rate. Relative tempo estimates and precision indicators are not guarantees; different edits and weak matches may require manual verification. Confirmed constant delays can be transferred to the batch delay workflow.
 
 [Audio Sync algorithm documentation (Russian)](AUDIO-SYNC.md).
 
@@ -67,7 +67,7 @@ Requirements:
 - [Microsoft C++ Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with Desktop development with C++.
 - [Node.js LTS](https://nodejs.org/) and npm to rebuild the frontend. The packaged dist directory allows the build script to use the prebuilt frontend when Node.js is unavailable.
 
-Clone or download the repository, then run `build-windows.cmd` from its root. When compilation succeeds, launch `release-v0.3.30/dub-workbench.exe`. Configure paths to the required external tools in Settings.
+Clone or download the repository, then run `build-windows.cmd` from its root. When compilation succeeds, launch `release-v0.3.31/dub-workbench.exe`. Configure paths to the required external tools in Settings.
 
 | External tool | Purpose |
 | --- | --- |
@@ -90,8 +90,12 @@ The project uses Rust, Tauri 2, Vue 3, TypeScript and Vite. Development studied 
 
 Report bugs and suggestions in Issues. Include the app version, file format and reproducible steps. Do not share private data or media without authorization.
 
-### What’s new in 0.3.30
+### What’s new in 0.3.31
 
-- Batch delay: FFmpeg routes AAC, MKA, MP3, Vorbis and Opus; optional QAAC and AC3 outputs for compressed inputs. ADTS AAC-LC supports whole-frame shifting without re-encoding source packets. Zero delay copies the source.
+- Batch delay: two explicit processing types, compatible method selection, format warnings and MP3/AAC whole-frame shifting. Zero delay copies the source.
 - Audio Sync: measured deviation map, common confirmed mean when spread is at most 40 ms, complete transfer of rows with placeholders for unknown results.
-- MKV Merge: track presets, video track and MKV titles, safe filename templates, audio presence guard, queue counters and CRC handling.
+- MKV Merge: aligned video and MKV title fields, clearer disabled controls and consistent checkbox spacing; track presets temporarily removed.
+
+### Batch delay modes
+
+Without re-encoding: eac3to (WAV/W64/FLAC, AC3/E-AC3/DTS), or whole-frame ADTS AAC-LC and MP3; automatic mode combines both. MKA/M4A/OGG/Opus require a different method. MP3 cuts require an independent frame within 100 ms; obsolete Xing/Info/VBRI and ID3 metadata are omitted for nonzero shifts. The actual shift is logged. Re-encoding: retain the format for AAC/MP3/OGG/Opus/MKA/M4A or convert to M4A (QAAC) or AC3 (FFmpeg). Incompatible files are blocked; zero delay copies the original.

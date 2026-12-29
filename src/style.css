@@ -571,3 +571,24 @@ textarea::placeholder{color:var(--dub-c-77828c)}
 @media(max-width:930px){.mux-track-fields:not(.subtitles),.mux-track-fields.subtitles{grid-template-columns:repeat(2,minmax(0,1fr))}}
 
 .track-preset-row{align-items:flex-end;flex-wrap:wrap}.track-preset-row>.field{flex:1;min-width:180px}.track-preset-row>input{flex:1;min-width:140px}
+
+/* Consistent field layout and editor focus. */
+.mux-video-fields{grid-template-columns:repeat(4,minmax(0,1fr));align-items:start}
+.mux-title-fields{grid-template-columns:minmax(0,1.5fr) repeat(2,minmax(0,1fr));align-items:start}
+.disabled-field{color:var(--muted);opacity:.60}
+.folder-list-editor{display:grid;gap:var(--space-help)}
+.folder-list-title{display:grid;gap:6px}
+.folder-list-head{min-height:42px}
+.numbered-editor:focus-within{border-color:var(--accent)}
+.numbered-editor textarea:focus,.numbered-editor textarea:focus-visible{outline:none!important;box-shadow:none!important}
+.line-gutter{position:relative;z-index:1;flex-shrink:0}
+.flag-editor{display:grid;gap:var(--space-label)}
+.flag-editor .tool-tabs{align-items:center}
+.attachment-flags,.mux-output-flags,.mux-track-flags,.checkbox-row,.options-row{column-gap:16px}
+.batch-mode-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--space-column)}
+@media(max-width:1050px){.mux-video-fields{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:850px){.mux-title-fields,.batch-mode-grid{grid-template-columns:1fr}}
+
+.batch-mode-help{display:grid;gap:8px;line-height:1.55}.disabled-field input:disabled{opacity:1}
+
+.mux-inline:has(> .option + .option){column-gap:16px}
