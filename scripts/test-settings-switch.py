@@ -55,7 +55,7 @@ try:
                 verify(page.get_by_role("switch",name="Показывать журналы выполнения во всех инструментах"))
                 tab("Аудио")
                 switches=page.get_by_role("switch")
-                expect(switches).to_have_count(2)
+                expect(switches).to_have_count(5)
                 for sw in switches.all():verify(sw)
                 if width==1450 and os.getenv("SWITCH_SCREENSHOTS"):
                     page.screenshot(path=str(root.parent/("switch-"+("dark" if theme=="Тёмная" else "light")+".png")),full_page=True)
@@ -65,14 +65,25 @@ try:
         assert page.evaluate("localStorage.getItem('dub-expert-mode')") == expert.get_attribute("aria-checked")
         tab("Аудио")
         dial=page.get_by_role("switch",name="Сохранить DialNorm для AC3 / E-AC3 / TrueHD")
-        normalize=page.get_by_role("switch",name="Нормализация пиков до 0 dBFS")
+        normalize=page.get_by_role("switch",name="Нормализация пиков")
         dial.click();normalize.click()
+        target=page.get_by_role("combobox",name="Целевой пиковый уровень")
+        expect(target).to_be_visible()
+        target.click()
+        page.get_by_role("option",name="-2 dBTP · истинный пик (4.05+)",exact=True).click()
+        for label in ["Измерять громкость (LUFS / True Peak)","Применять динамическую компрессию Dolby (DRC)","Применять DialNorm при декодировании"]:
+            page.get_by_role("switch",name=label).click()
+        expect(page.get_by_text("Выбранные параметры требуют eac3to 4.05",exact=False)).to_be_visible()
         page.get_by_role("button",name="Сохранить настройки",exact=True).click()
         saved=page.evaluate("window.__requests.filter(r=>r.cmd==='save_settings').at(-1).args.settings")
         assert saved["keep_dialnorm"] == (dial.get_attribute("aria-checked")=="true")
         assert saved["eac3to_normalize"] == (normalize.get_attribute("aria-checked")=="true")
+        assert saved["eac3to_true_peak"]==-2
+        assert saved["eac3to_loudness"] is True
+        assert saved["eac3to_allow_drc"] is True
+        assert saved["eac3to_apply_dialnorm"] is True
         assert not errors,errors
-        print("PASS: all three switches — 44x24 track, 18px thumb, 20px travel, both themes, three widths, keyboard and settings save")
+        print("PASS: audio and expert switches — 44x24 track, 18px thumb, 20px travel, both themes, three widths, keyboard and settings save")
         browser.close()
 finally:
     server.terminate();server.wait(timeout=10)

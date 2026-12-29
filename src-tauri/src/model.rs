@@ -37,6 +37,10 @@ pub(crate) struct Settings {
     pub(crate) mp3_quality: u8,
     pub(crate) vorbis_quality: u8,
     pub(crate) eac3to_normalize: bool,
+    pub(crate) eac3to_true_peak: Option<i8>,
+    pub(crate) eac3to_loudness: bool,
+    pub(crate) eac3to_allow_drc: bool,
+    pub(crate) eac3to_apply_dialnorm: bool,
     pub(crate) ffmpeg_bitrate: u32,
     pub(crate) ffmpeg_aac_quality: u8,
 }
@@ -44,6 +48,9 @@ impl Settings {
     pub(crate) fn validate(&self) -> Result<(), String> {
         if self.qaac_quality > 127 || self.qaac_encoder_quality > 2 || self.mp3_quality > 9 || self.vorbis_quality > 10 || ![32,40,48,56,64,80,96,112,128,160,192,224,256,320,384,448,512,576,640].contains(&self.ffmpeg_bitrate) || !(1..=5).contains(&self.ffmpeg_aac_quality) {
             return Err("Проверьте глобальные настройки качества аудио".into());
+        }
+        if self.eac3to_true_peak.is_some_and(|v| !(-12..=-1).contains(&v)) {
+            return Err("Цель True Peak должна быть от -12 до -1 dBTP".into());
         }
         Ok(())
     }
@@ -68,6 +75,10 @@ impl Default for Settings {
             mp3_quality: 0,
             vorbis_quality: 8,
             eac3to_normalize: false,
+            eac3to_true_peak: None,
+            eac3to_loudness: false,
+            eac3to_allow_drc: false,
+            eac3to_apply_dialnorm: false,
             ffmpeg_bitrate: 256,
             ffmpeg_aac_quality: 2,
         }
@@ -244,5 +255,24 @@ mod tests {
         assert_eq!(scan.tasks.len(), 2);
         assert!(scan.tasks.iter().all(|t| t.warning.is_some()));
         assert_eq!(scan.warnings.len(), 1);
+    }
+}
+
+#[cfg(test)]
+impl Settings {
+    pub(crate) fn for_tool_tests() -> Self {
+        let mut settings = Self::default();
+        for (variable, path) in [
+            ("DUB_TEST_FFMPEG", &mut settings.tools.ffmpeg),
+            ("DUB_TEST_QAAC", &mut settings.tools.qaac),
+            ("DUB_TEST_MKVMERGE", &mut settings.tools.mkvmerge),
+            ("DUB_TEST_MKVPROPEDIT", &mut settings.tools.mkvpropedit),
+            ("DUB_TEST_EAC3TO", &mut settings.tools.eac3to),
+        ] {
+            if let Ok(value) = std::env::var(variable) {
+                *path = value;
+            }
+        }
+        settings
     }
 }

@@ -83,6 +83,22 @@ fn probe(tool: &str, path: &str) -> Option<String> {
     parse(tool, &String::from_utf8_lossy(&bytes))
 }
 
+pub(crate) fn eac3to_version_at_least(version: &str, minimum: (u32, u32)) -> bool {
+    let mut parts = version.split('.');
+    let Some(major) = parts.next().and_then(|v| v.parse::<u32>().ok()) else { return false; };
+    let Some(minor) = parts.next().and_then(|v| v.parse::<u32>().ok()) else { return false; };
+    (major, minor) >= minimum
+}
+
+pub(crate) fn require_eac3to(settings: &Settings, minimum: (u32, u32)) -> Result<(), String> {
+    let version = probe("eac3to", &settings.tools.eac3to);
+    if version.as_deref().is_some_and(|v| eac3to_version_at_least(v, minimum)) {
+        return Ok(());
+    }
+    Err(format!("Выбранные параметры требуют eac3to {}.{:02} или новее (установленная версия: {}). Обновите утилиту или отключите параметры в настройках аудио.",
+        minimum.0, minimum.1, version.as_deref().unwrap_or("не определена")))
+}
+
 pub(crate) fn installed(settings: &Settings) -> [Option<String>; 5] {
     let tools = &settings.tools;
     thread::scope(|scope| {
@@ -102,6 +118,15 @@ pub(crate) fn installed(settings: &Settings) -> [Option<String>; 5] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn compares_eac3to_versions() {
+        assert!(!eac3to_version_at_least("3.66", (4, 1)));
+        assert!(!eac3to_version_at_least("4.04", (4, 5)));
+        assert!(eac3to_version_at_least("4.05", (4, 5)));
+        assert!(eac3to_version_at_least("4.10", (4, 5)));
+        assert!(eac3to_version_at_least("5.00", (4, 5)));
+        assert!(!eac3to_version_at_least("unknown", (4, 5)));
+    }
     #[test]
     fn detects_versions_and_rejects_errors() {
         for (tool, line, expected) in [

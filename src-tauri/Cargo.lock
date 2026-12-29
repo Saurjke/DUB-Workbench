@@ -631,7 +631,7 @@ dependencies = [
 
 [[package]]
 name = "dub-workbench"
-version = "0.3.25"
+version = "0.3.29"
 dependencies = [
  "regex",
  "serde",

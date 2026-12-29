@@ -168,7 +168,7 @@ try:
         version_button.click()
         assert normal==geometry()
         expect(page.get_by_role("heading",name="История обновлений",exact=True)).to_be_visible()
-        expect(page.locator(".history-release").first).to_contain_text("v0.3.25")
+        expect(page.locator(".history-release").first).to_contain_text("v0.3.29")
         expect(page.locator(".history-release.current")).to_have_count(1)
         assert page.locator(".history-release").count()>=20
         titles=page.locator(".history-release h2").all_text_contents()

@@ -1,4 +1,8 @@
 <script setup lang="ts">
+import {t as tr,locale} from './i18n';
+import {computed} from 'vue';
+import {historyEn} from './history-en';
+
 import {History,CheckCircle2} from 'lucide-vue-next';
 import changelog from '../CHANGELOG.md?raw';
 const props=defineProps<{current:string}>();
@@ -17,15 +21,16 @@ for(const line of changelog.split(/\r?\n/)){
  else if(entry&&/^\s*[-*]\s+/.test(line))entry.items.push(classify(line.replace(/^\s*[-*]\s+/,'')));
 }
 releases.sort((a,b)=>{const x=a.version.split('.').map(Number),y=b.version.split('.').map(Number);return y[0]-x[0]||y[1]-x[1]||y[2]-x[2];});
+const displayReleases=computed(()=>locale.value==='ru'?releases:releases.map(r=>{const e=historyEn[r.version];return e?{...r,title:e[0],items:e[1].map(text=>({kind:'Изменение',text}))}:r;}));
 </script>
 <template>
- <div class="heading"><h1 class="heading-icon"><History :size="26"/> История обновлений</h1><p>Новые возможности, улучшения и исправления. Самая свежая версия — наверху.</p></div>
- <div class="history-summary"><span>{{releases.length}} выпусков</span><span>·</span><span>v{{props.current}} актуальная</span></div>
+ <div class="heading"><h1 class="heading-icon"><History :size="26"/> {{tr("История обновлений")}}</h1><p>{{tr("Новые возможности, улучшения и исправления. Самая свежая версия — наверху.")}}</p></div>
+ <div class="history-summary"><span>{{tr(releases.length)}} {{tr("выпусков")}}</span><span>·</span><span>v{{tr(props.current)}} {{tr("актуальная")}}</span></div>
  <div class="history-timeline">
-  <article v-for="release in releases" :key="release.version" class="panel history-release" :class="{current:release.version===props.current}">
-   <div class="history-badges"><span class="history-version">v{{release.version}}</span><span v-if="release.version===props.current" class="history-current"><CheckCircle2 :size="14"/> Актуальная версия</span></div>
-   <h2 v-if="release.title">{{release.title}}</h2>
-   <div v-for="(item,i) in release.items" :key="i" class="history-item"><span class="history-kind" :data-kind="item.kind">{{item.kind}}</span><span>{{item.text}}</span></div>
+  <article v-for="release in displayReleases" :key="release.version" class="panel history-release" :class="{current:release.version===props.current}">
+   <div class="history-badges"><span class="history-version">v{{tr(release.version)}}</span><span v-if="release.version===props.current" class="history-current"><CheckCircle2 :size="14"/> {{tr("Актуальная версия")}}</span></div>
+   <h2 v-if="release.title">{{tr(release.title)}}</h2>
+   <div v-for="(item,i) in release.items" :key="i" class="history-item"><span class="history-kind" :data-kind="item.kind">{{tr(item.kind)}}</span><span>{{tr(item.text)}}</span></div>
   </article>
  </div>
 </template>

@@ -178,16 +178,72 @@ pub(crate) fn eac_path(c: &mut Command, path: &Path) {
         c.arg(path);
     }
 }
-pub(crate) fn eac_audio_options(c: &mut Command, settings: &Settings, input: &Path, output: &Path) {
+// These options are restricted to actual eac3to operations. Dolby decode controls
+// apply only to lossless PCM/FLAC outputs, never to compressed passthrough.
+fn eac_audio_flags(settings: &Settings, input_ext: &str, output_ext: &str) -> (Vec<String>, Option<(u32, u32)>) {
+    let mut flags = Vec::new();
+    let mut minimum = None;
+    let pcm = ["flac", "wav", "w64", "rf64"].contains(&output_ext);
+    let dolby = ["ac3", "eac3", "thd", "truehd"].contains(&input_ext);
+    let apply_dn = pcm && dolby && settings.eac3to_apply_dialnorm;
+    if settings.keep_dialnorm && dolby && !apply_dn {
+        flags.push("-keepdialnorm".into());
+    }
+    if apply_dn {
+        flags.push("-applyDialnorm".into());
+        minimum = Some((4, 1));
+    }
+    if pcm && ["ac3", "eac3"].contains(&input_ext) && settings.eac3to_allow_drc {
+        flags.push("-allowDrc".into());
+        minimum = Some((4, 1));
+    }
+    if settings.eac3to_normalize && pcm {
+        if let Some(target) = settings.eac3to_true_peak {
+            flags.push(format!("-normalize={target}"));
+            minimum = Some((4, 5));
+        } else {
+            flags.push("-normalize".into());
+        }
+    }
+    if settings.eac3to_loudness {
+        flags.push("-loudness".into());
+        minimum = Some((4, 5));
+    }
+    (flags, minimum)
+}
+
+pub(crate) fn eac_audio_options(c: &mut Command, settings: &Settings, input: &Path, output: &Path) -> Result<(), String> {
     let input_ext = input.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     let output_ext = output.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-    if settings.keep_dialnorm && ["ac3", "eac3", "thd", "truehd"].contains(&input_ext.as_str()) {
-        c.arg("-keepdialnorm");
+    let (flags, minimum) = eac_audio_flags(settings, &input_ext, &output_ext);
+    if let Some(minimum) = minimum {
+        crate::tool_versions::require_eac3to(settings, minimum)?;
     }
-    if settings.eac3to_normalize && ["flac", "wav", "w64"].contains(&output_ext.as_str()) {
-        c.arg("-normalize");
+    c.args(flags);
+    Ok(())
+}
+
+#[cfg(test)]
+mod eac_option_tests {
+    use super::*;
+    #[test]
+    fn preserves_legacy_defaults_and_compressed_outputs() {
+        let mut s = Settings::default();
+        assert_eq!(eac_audio_flags(&s, "ac3", "ac3"), (vec![String::from("-keepdialnorm")], None));
+        s.eac3to_normalize = true;
+        s.eac3to_apply_dialnorm = true;
+        s.eac3to_allow_drc = true;
+        s.eac3to_true_peak = Some(-2);
+        assert_eq!(eac_audio_flags(&s, "ac3", "ac3"), (vec![String::from("-keepdialnorm")], None));
+        assert_eq!(eac_audio_flags(&s, "ac3", "flac"), (vec![String::from("-applyDialnorm"), String::from("-allowDrc"), String::from("-normalize=-2")], Some((4,5))));
+        assert_eq!(eac_audio_flags(&s, "thd", "flac"), (vec![String::from("-applyDialnorm"), String::from("-normalize=-2")], Some((4,5))));
+        s.eac3to_true_peak = None;
+        assert_eq!(eac_audio_flags(&s, "flac", "flac"), (vec![String::from("-normalize")], None));
+        s.eac3to_loudness = true;
+        assert_eq!(eac_audio_flags(&s, "flac", "flac"), (vec![String::from("-normalize"), String::from("-loudness")], Some((4,5))));
     }
 }
+
 fn pipe(
     task: &Task,
     temp: &Path,
@@ -301,7 +357,7 @@ pub(crate) fn execute(
             eac_path(&mut c, &task.input);
             eac_path(&mut c, &temp);
             c.arg(format!("{:+}ms", task.delay)).arg("-progressnumbers");
-            eac_audio_options(&mut c, settings, &task.input, &temp);
+            eac_audio_options(&mut c, settings, &task.input, &temp)?;
             single(c, "eac3to", cancel, log)?;
         }
         Engine::Ffmpeg => {
@@ -524,7 +580,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let input = root.path().join("source ! +.m4a");
         let output = root.path().join("source ! +-new.m4a");
-        let settings = Settings::default();
+        let settings = Settings::for_tool_tests();
         let status = Command::new(&settings.tools.ffmpeg)
             .args([
                 "-hide_banner",

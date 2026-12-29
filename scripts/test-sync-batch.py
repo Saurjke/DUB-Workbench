@@ -31,6 +31,7 @@ try:
         page=browser.new_page(viewport={"width":1450,"height":920})
         errors=[];page.on("pageerror",lambda e:errors.append(str(e)))
         page.add_init_script(init)
+        page.add_init_script("Object.defineProperty(navigator, 'clipboard', {value:{writeText: async text=>{window.__clipboard=text}}})")
         page.goto("http://127.0.0.1:4179")
         def nav(name):page.locator(".sidebar").get_by_role("button",name=name,exact=True).click()
         nav("Audio Sync")
@@ -72,10 +73,15 @@ try:
         for width in [1920,1450,930]:
             page.set_viewport_size({"width":width,"height":920})
             assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+            if width>=1450:
+                assert page.locator(".batch-table").evaluate("e=>e.scrollWidth<=e.clientWidth+1")
+                assert queue.first.locator(".batch-detail-button").evaluate("e=>e.getBoundingClientRect().right<=e.closest('.batch-table').getBoundingClientRect().right")
             centers=head.locator(".batch-queue-summary > *").evaluate_all("els=>els.map(e=>{const r=e.getBoundingClientRect();return r.top+r.height/2})")
             assert max(centers)-min(centers)<1,centers
         page.set_viewport_size({"width":1450,"height":920})
 
+        head.get_by_role("button",name="Копировать Delay").click()
+        assert page.evaluate("window.__clipboard").splitlines()==["[Dub] Demo Series 01.flac\t—","[Dub] Demo Series 03.flac\t—"]
         page.get_by_role("button",name="Анализ выбранных").click()
         expect(queue.nth(0)).to_contain_text("45%")
         expect(queue.nth(0)).to_contain_text("Постоянный сдвиг")
@@ -86,6 +92,12 @@ try:
         expect(queue.nth(0)).to_contain_text("91%")
         if os.getenv("SYNC_BATCH_SCREENSHOTS"):page.screenshot(path=str(root.parent/"sync-batch-queue.png"),full_page=True)
         assert page.evaluate("window.__requests.filter(r=>r.cmd==='audio_sync_analyze').map(r=>[r.args.reference,r.args.target]).every(([a,b])=>a.includes('01')&&b.includes('01')||a.includes('03')&&b.includes('03'))")
+        head.get_by_role("button",name="Копировать Delay").click()
+        assert page.evaluate("window.__clipboard").splitlines()==["[Dub] Demo Series 01.flac\t-994 мс","[Dub] Demo Series 03.flac\t≈ -995 мс"]
+        head.get_by_role("button",name="Передать в список задержек").click()
+        expect(page.locator("textarea").first).to_have_value("-994")
+        nav("Audio Sync")
+        expect(queue).to_have_count(2)
         # Full report is shared with the single-file view, and belongs to the clicked pair.
         requests_before=page.evaluate("window.__requests.filter(r=>r.cmd==='audio_sync_analyze').length")
         queue.nth(0).locator(".batch-detail-button").click()
@@ -162,9 +174,9 @@ try:
         expect(sw).to_have_count(1)
         sw.click();expect(sw).to_be_checked()
         page.get_by_role("tab",name="Аудио").click()
-        expect(sw).to_have_count(2)
+        expect(sw).to_have_count(5)
         page.locator(".sidebar-version").click()
-        expect(page.locator(".history-release.current")).to_contain_text("v0.3.25")
+        expect(page.locator(".history-release.current")).to_contain_text("v0.3.29")
         delta=page.locator(".history-release").first.evaluate("""e=>{const p=getComputedStyle(e,'::before'),l=e.parentElement.getBoundingClientRect().left+1;return e.getBoundingClientRect().left+parseFloat(getComputedStyle(e).borderLeftWidth)+parseFloat(p.left)-l}""")
         assert abs(delta)<.5,delta
         assert not errors,errors

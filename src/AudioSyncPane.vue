@@ -1,9 +1,11 @@
 <script setup lang="ts">
+import {t as tr} from './i18n';
+
 import {computed, onBeforeUnmount, reactive, ref, watch} from 'vue';
 import {invoke} from '@tauri-apps/api/core';
 import {listen, type UnlistenFn} from '@tauri-apps/api/event';
 import {open} from '@tauri-apps/plugin-dialog';
-import {Activity, AudioLines, FileAudio, X, Trash2, Search, Square, AlertCircle, LoaderCircle} from 'lucide-vue-next';
+import {Activity, AudioLines, FileAudio, X, Trash2, Play, Square, AlertCircle, LoaderCircle} from 'lucide-vue-next';
 import AudioSyncBatch from './AudioSyncBatch.vue';
 import {changeWithMotion,cancelTabMotion} from './tabMotion';
 import {ListMusic,Link2,ListChecks} from 'lucide-vue-next';
@@ -15,7 +17,7 @@ type Input={path:string;stream:string;streams:Stream[];loading:boolean;error:str
 import type {Report,SyncSettings} from './audioSyncTypes';
 import AudioSyncResult from './AudioSyncResult.vue';
 const props=defineProps<{settings:SyncSettings;ready:boolean}>();
-const emit=defineEmits<{busy:[boolean];transfer:[number]}>();
+const emit=defineEmits<{busy:[boolean];transfer:[number|number[]]}>();
 const makeInput=():Input=>({path:'',stream:'',streams:[],loading:false,error:'',revision:0,preferred:'',lastPath:''});
 const inputs=reactive({reference:makeInput(),target:makeInput()});
 const items=[{key:'reference' as const,label:'Оригинал',placeholder:'Путь к эталонной дорожке или видео'},{key:'target' as const,label:'Сравниваемая дорожка',placeholder:'Путь к озвучке или видео'}];
@@ -73,9 +75,11 @@ async function analyze(){
  busy.value=true;emit('busy',true);stopping.value=false;invalidate();percent.value=0;stage.value='Подготовка';
  const request={reference:inputs.reference.path.trim(),referenceStream:Number(inputs.reference.stream),target:inputs.target.path.trim(),targetStream:Number(inputs.target.stream),settings:props.settings};
  try{
-  unlisten=await listen<{percent:number;stage:string}>('audio-sync-progress',e=>{if(busy.value){percent.value=e.payload.percent;stage.value=e.payload.stage;}});
-  if(stopping.value){stage.value='Отменено';return;}
-  result.value=await invoke<Report>('audio_sync_analyze',request);
+  unlisten=await listen<{percent:number;stage:string}>('audio-sync-progress',e=>{if(busy.value&&!stopping.value&&!disposed){percent.value=e.payload.percent;stage.value=e.payload.stage;}});
+  if(stopping.value||disposed){stage.value='Отменено';return;}
+  const report=await invoke<Report>('audio_sync_analyze',request);
+  if(!stopping.value&&!disposed)result.value=report;
+  else stage.value='Отменено';
  }catch(e){if(!stopping.value)error.value=String(e);else stage.value='Отменено';}
  finally{unlisten?.();unlisten=undefined;busy.value=false;stopping.value=false;emit('busy',false);}
 }
@@ -89,36 +93,36 @@ defineExpose({canAcceptDrop,setSources});
 </script>
 
 <template>
- <div class="heading"><h1 class="heading-icon tool-heading"><Activity :size="26"/> Audio Sync</h1><p>Сравнение звуковых дорожек и автоматическое определение задержки.</p></div>
- <div class="sync-navigation"><div class="sync-mode-tabs" role="tablist" aria-label="Режим Audio Sync"><button role="tab" :aria-selected="mode==='simple'" :class="mode==='simple'?'primary':'secondary'" :disabled="busy||batchBusy" @click="selectMode('simple')"><Activity :size="17"/> Простое сравнение</button><button role="tab" :aria-selected="mode==='batch'" :class="mode==='batch'?'primary':'secondary'" :disabled="busy||batchBusy" @click="selectMode('batch')"><ListMusic :size="17"/> Пакетное сравнение</button></div><div class="sync-segments" v-if="mode==='batch'" role="tablist" aria-label="Пакетное сравнение"><button role="tab" :aria-selected="batchPane?.tab==='matching'" :disabled="batchBusy||!batchPane" @click="batchPane?.selectTab('matching')"><Link2 :size="17"/> Сопоставление</button><button role="tab" :aria-selected="batchPane?.tab==='verify'"  :disabled="batchBusy||!batchPane||batchPane.anyLoading" @click="batchPane?.selectTab('verify')"><ListChecks :size="17"/> Проверка</button></div></div>
+ <div class="heading"><h1 class="heading-icon tool-heading"><Activity :size="26"/> Audio Sync</h1><p>{{tr("Сравнение звуковых дорожек и автоматическое определение задержки.")}}</p></div>
+ <div class="sync-navigation"><div class="sync-mode-tabs" role="tablist" :aria-label="tr('Режим Audio Sync')"><button role="tab" :aria-selected="mode==='simple'" :class="mode==='simple'?'primary':'secondary'" :disabled="busy||batchBusy" @click="selectMode('simple')"><Activity :size="17"/> {{tr("Простое сравнение")}}</button><button role="tab" :aria-selected="mode==='batch'" :class="mode==='batch'?'primary':'secondary'" :disabled="busy||batchBusy" @click="selectMode('batch')"><ListMusic :size="17"/> {{tr("Пакетное сравнение")}}</button></div><div class="sync-segments" v-if="mode==='batch'" role="tablist" :aria-label="tr('Пакетное сравнение')"><button role="tab" :aria-selected="batchPane?.tab==='matching'" :disabled="batchBusy||!batchPane" @click="batchPane?.selectTab('matching')"><Link2 :size="17"/> {{tr("Сопоставление")}}</button><button role="tab" :aria-selected="batchPane?.tab==='verify'"  :disabled="batchBusy||!batchPane||batchPane.anyLoading" @click="batchPane?.selectTab('verify')"><ListChecks :size="17"/> {{tr("Проверка")}}</button></div></div>
  <div v-show="mode==='simple'" class="sync-tab-content">
  <section class="panel source sync-source">
   <div class="sync-input-layout">
    <div v-for="{key,label,placeholder} in items" :key="key" class="sync-input">
-    <label :for="'sync-'+key">{{label}}</label>
+    <label :for="'sync-'+key">{{tr(label)}}</label>
     <div class="source-row">
-     <input :id="'sync-'+key" v-model="inputs[key].path" :placeholder="placeholder" :disabled="busy" :title="inputs[key].path"/>
-     <button class="secondary sync-square" :disabled="busy" :aria-label="'Выбрать '+label" data-tooltip="Выбрать файл" @click="choose(key)"><FileAudio :size="19"/></button>
-     <button class="secondary sync-square" :disabled="busy||!inputs[key].path" :aria-label="'Очистить '+label" data-tooltip="Очистить" @click="inputs[key].path=''"><X :size="18"/></button>
+     <input :id="'sync-'+key" v-model="inputs[key].path" :placeholder="tr(placeholder)" :disabled="busy" :title="inputs[key].path"/>
+     <button class="secondary sync-square" :disabled="busy" :aria-label="tr('Выбрать '+label)" :data-tooltip="tr('Выбрать файл')" @click="choose(key)"><FileAudio :size="19"/></button>
+     <button class="secondary sync-square" :disabled="busy||!inputs[key].path" :aria-label="tr('Очистить '+label)" :data-tooltip="tr('Очистить')" @click="inputs[key].path=''"><X :size="18"/></button>
     </div>
-    <div v-if="inputs[key].loading" class="sync-meta muted"><LoaderCircle class="sync-spin" :size="15"/> Чтение аудиодорожек…</div>
-    <div v-else-if="inputs[key].error" class="sync-meta sync-error" role="alert" :title="inputs[key].error"><AlertCircle :size="16"/> <span>{{inputs[key].error}}</span></div>
-    <AppSelect v-else-if="inputs[key].streams.length" v-model="inputs[key].stream" :disabled="busy" :label="'Аудиодорожка — '+label" :options="inputs[key].streams.map(s=>({value:String(s.index),label:s.label}))"/>
+    <div v-if="inputs[key].loading" class="sync-meta muted"><LoaderCircle class="sync-spin" :size="15"/> {{tr("Чтение аудиодорожек…")}}</div>
+    <div v-else-if="inputs[key].error" class="sync-meta sync-error" role="alert" :title="tr(inputs[key].error)"><AlertCircle :size="16"/> <span>{{tr(inputs[key].error)}}</span></div>
+    <AppSelect v-else-if="inputs[key].streams.length" v-model="inputs[key].stream" :disabled="busy" :label="tr('Аудиодорожка — '+label)" :options="inputs[key].streams.map(s=>({value:String(s.index),label:s.label}))"/>
    </div>
 
   </div>
   <div class="sync-actions">
-   <span class="muted"><AudioLines :size="16"/> Анализ без изменения исходных файлов</span>
-   <button v-if="busy" class="secondary" :disabled="stopping" @click="stop"><Square :size="16"/> {{stopping?'Отмена…':'Отменить'}}</button>
-   <button class="secondary" :disabled="!canClear" @click="clearAll"><Trash2 :size="17"/> Очистить всё</button>
-   <button class="primary sync-analyze" :class="{'sync-analyzing':busy}" :disabled="!canAnalyze" @click="analyze"><component :is="busy?LoaderCircle:Search" :class="{'sync-spin':busy}" :size="18"/> {{busy?'Анализ…':'Анализ'}}</button>
+   <span class="muted"><AudioLines :size="16"/> {{tr("Анализ без изменения исходных файлов")}}</span>
+   <button v-if="busy" class="secondary" :disabled="stopping" @click="stop"><Square :size="16"/> {{tr(stopping?'Отмена…':'Отменить')}}</button>
+   <button class="secondary icon-button" :aria-label="tr('Очистить всё')" :data-tooltip="tr('Очистить всё')" :disabled="!canClear" @click="clearAll"><Trash2 :size="17"/></button>
+   <button class="primary sync-analyze" :class="{'sync-analyzing':busy}" :disabled="!canAnalyze" @click="analyze"><component :is="busy?LoaderCircle:Play" :class="{'sync-spin':busy}" :size="18"/> {{tr(busy?'Анализ…':'Анализ')}}</button>
   </div>
-  <div v-if="busy" class="sync-progress" role="status"><div><span>{{stage}}</span><span>{{percent}}%</span></div><div class="sync-progress-track" role="progressbar" :aria-valuenow="percent" aria-valuemin="0" aria-valuemax="100"><span :style="{width:percent+'%'}"/></div></div>
+  <div v-if="busy" class="sync-progress" role="status"><div><span>{{tr(stage)}}</span><span>{{tr(percent)}}%</span></div><div class="sync-progress-track" role="progressbar" :aria-valuenow="percent" aria-valuemin="0" aria-valuemax="100"><span :style="{width:percent+'%'}"/></div></div>
  </section>
- <div v-if="error" class="alert error" role="alert"><AlertCircle :size="18"/><span>{{error}}</span><button class="ghost" @click="error=''">Закрыть</button></div>
+ <div v-if="error" class="alert error" role="alert"><AlertCircle :size="18"/><span>{{tr(error)}}</span><button class="ghost" @click="error=''">{{tr("Закрыть")}}</button></div>
  <AudioSyncResult v-if="result" :report="result" :settings="settings" :target-path="inputs.target.path" :target-stream="Number(inputs.target.stream)" :target-stream-count="inputs.target.streams.length" @transfer="emit('transfer',$event)"/>
- <section v-else-if="!busy" class="panel sync-empty"><Activity :size="32"/><strong>Нет результатов анализа</strong><span>Выберите две дорожки и нажмите «Анализ».</span></section>
- <OperationHelp description="Сопоставление звуковых событий в разных версиях релиза. Результат зависит от наличия общего звука в обеих дорожках." :steps="['Выберите оригинал и сравниваемую дорожку в любом поддерживаемом FFmpeg формате.','Для контейнера выберите нужную аудиодорожку.','Запустите анализ. Плюс означает добавить задержку к сравниваемой дорожке, минус — убрать.','При расхождении скорости сначала корректируйте скорость, затем Delay. При непостоянном сдвиге проверьте монтаж.']"/>
+ <section v-else-if="!busy" class="panel sync-empty"><Activity :size="32"/><strong>{{tr("Нет результатов анализа")}}</strong><span>{{tr("Выберите две дорожки и нажмите «Анализ».")}}</span></section>
+ <OperationHelp :description="tr('Сопоставление звуковых событий в разных версиях релиза. Результат зависит от наличия общего звука в обеих дорожках.')" :steps="['Выберите оригинал и сравниваемую дорожку в любом поддерживаемом FFmpeg формате.','Для контейнера выберите нужную аудиодорожку.','Запустите анализ. Плюс означает добавить задержку к сравниваемой дорожке, минус — убрать.','При расхождении скорости сначала корректируйте скорость, затем Delay. При непостоянном сдвиге проверьте монтаж.']"/>
  </div>
  <AudioSyncBatch v-if="batchMounted" v-show="mode==='batch'" ref="batchPane" :settings="settings" :ready="ready" @busy="onBatchBusy" @transfer="emit('transfer',$event)"/>
 </template>

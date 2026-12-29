@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import {t as tr} from './i18n';
+
 import {ref} from 'vue';
 import {Download} from 'lucide-vue-next';
 import {save} from '@tauri-apps/plugin-dialog';
@@ -15,4 +17,4 @@ async function download(){
  }catch(e){status.value=String(e)}finally{busy.value=false;}
 }
 </script>
-<template><div class="script-action"><small v-if="status" role="status">{{status}}</small><button class="secondary" :disabled="disabled||busy" data-tooltip="Скачать справочный BAT с примером команд. Приложение запускает утилиты напрямую из Rust." @click="download"><Download :size="16"/> Скачать BAT</button></div></template>
+<template><div class="script-action"><small v-if="status" role="status">{{tr(status)}}</small><button class="secondary" :disabled="disabled||busy" :data-tooltip="tr('Скачать справочный BAT с примером команд. Приложение запускает утилиты напрямую из Rust.')" @click="download"><Download :size="16"/> {{tr("Скачать BAT")}}</button></div></template>

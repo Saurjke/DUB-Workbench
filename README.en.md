@@ -18,7 +18,7 @@ DUB Workbench brings common media processing workflows into one graphical interf
 | **Audio FPS conversion** | Adjust audio duration for different frame-rate workflows. |
 | **Audio tracks** | Change track order, languages, names and default flags; add external audio. |
 | **Audio encoding** | Convert audio with FFmpeg and QAAC, with configurable quality. |
-| **Video encoding** | NVIDIA NVENC H.264 / HEVC, GPU decode selection, built-in and custom presets. |
+| **Video encoding** | NVIDIA NVENC, CPU and Vulkan Video where supported, GPU decode selection and custom presets. |
 | **Metadata and renaming** | Batch edit file properties and names. |
 | **Other operations** | Insert or cut audio segments, collect processed files, remove audio tracks. |
 
@@ -28,7 +28,7 @@ Compare audio tracks from different releases using shared acoustic features, loc
 
 ![Audio Sync report](docs/assets/audio-sync-detail.png)
 
-In batch mode, reference and alternate tracks are displayed in aligned columns. Missing episodes remain unmatched. The review queue shows per-pair status, progress, delay and correlation; the detail dialog contains the full report. Confirmed constant delays can be copied or transferred to the delay workflow.
+In batch mode, reference and alternate tracks are displayed in aligned columns. Missing episodes remain unmatched. The review queue shows per-pair status, progress, delay and correlation; the detail dialog contains the full report. Copying includes every queue row, with approximate estimates marked and missing results shown as dashes. Confirmed constant delays can be transferred to the delay workflow.
 
 ![Batch matching](docs/assets/audio-sync-batch-matching.png)
 
@@ -50,21 +50,13 @@ Organize media files into groups, align external audio/subtitles with video, sel
 
 ## Encoding and preferences
 
-Encoding quality, presets and output containers are configurable. The interface supports light and dark themes, accent colors and diagnostics.
+Encoding quality, presets and output containers are configurable. Custom presets support CPU encoding (libx264/libx265), NVIDIA NVENC and Vulkan Video (H.264, HEVC, AV1, subject to FFmpeg, driver and GPU support). Vulkan encoding uses CPU decoding and NV12 (8-bit) frame upload. Test a draft preset before saving: the app encodes a short clip to a temporary file without modifying the source, or uses a synthetic test pattern when no source is selected.
+
+Switch between Russian and English in Settings → General. The selection is persisted locally; external tool logs retain their original wording. Light and dark themes, accent colors and diagnostics are also available.
 
 ![Video encoding](docs/assets/video-encoding.png)
 
 ![Audio settings](docs/assets/settings-audio.png)
-
-
-## Prepared for the next version (v0.3.28)
-
-- Persistent Russian / English interface language selection.
-- Test custom video presets before saving without changing source files.
-- Custom CPU (x264/x265) and Vulkan Video presets (H.264, HEVC, AV1, subject to encoder support in FFmpeg, drivers and GPU). Vulkan uses CPU decoding and NV12 (8-bit) frame upload.
-- Compact Audio Sync actions, consistent form help spacing, improved QAAC settings and a rename reset control.
-
-These changes are prepared in the v0.3.28 source archive; the published main branch still corresponds to the version shown in `package.json`.
 
 ## Build on Windows
 
@@ -75,7 +67,7 @@ Requirements:
 - [Microsoft C++ Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with Desktop development with C++.
 - [Node.js LTS](https://nodejs.org/) and npm to rebuild the frontend. The packaged dist directory allows the build script to use the prebuilt frontend when Node.js is unavailable.
 
-Clone or download the repository, then run `build-windows.cmd` from its root. When compilation succeeds, launch `release-v0.3.25/dub-workbench.exe`. Configure paths to the required external tools in Settings.
+Clone or download the repository, then run `build-windows.cmd` from its root. When compilation succeeds, launch `release-v0.3.29/dub-workbench.exe`. Configure paths to the required external tools in Settings.
 
 | External tool | Purpose |
 | --- | --- |
@@ -83,6 +75,8 @@ Clone or download the repository, then run `build-windows.cmd` from its root. Wh
 | [FFmpeg](https://ffmpeg.org/download.html) | Media analysis and encoding (including FFprobe) |
 | [QAAC](https://github.com/nu774/qaac/releases) | AAC / ALAC encoding using Apple CoreAudio |
 | [MKVToolNix](https://mkvtoolnix.download/downloads.html) | Matroska muxing and metadata editing |
+
+Recommended versions: eac3to **4.05+** and QAAC **2.87+** (prefer 2.89). Audio settings support optional LUFS/true-peak measurement and dBTP normalization (4.05+), as well as Dolby DRC/DialNorm during PCM/FLAC decoding (4.01+). New features are off by default and version-checked before processing. QAAC receives PCM from FFmpeg and requires a matching Apple CoreAudioToolbox architecture. eac3to 4.04 fixes delay handling for non-48 kHz E-AC3; eac3to 4.02 and later are 64-bit. [eac3to history](https://www.videohelp.com/software/eac3to/version-history) · [QAAC history](https://www.videohelp.com/software/qaac/version-history).
 
 External tools are not bundled; install them separately. QAAC and NVENC require compatible components or hardware. User preferences and window geometry are stored in the user's configuration directory, not beside the EXE.
 

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import {t as tr} from './i18n';
+
 import {useId} from 'vue';
 defineProps<{modelValue:boolean;label:string;description:string;disabled?:boolean}>();
 const emit=defineEmits<{'update:modelValue':[boolean]}>();
@@ -7,10 +9,10 @@ const descriptionId=useId();
 <template>
  <div class="preference-switch-row" :class="{disabled}">
   <div class="switch-copy">
-   <span class="switch-label">{{label}}</span>
-   <small :id="descriptionId" class="switch-description">{{description}}</small>
+   <span class="switch-label">{{tr(label)}}</span>
+   <small :id="descriptionId" class="switch-description">{{tr(description)}}</small>
   </div>
-  <button type="button" class="preference-switch" role="switch" :aria-label="label" :aria-describedby="descriptionId" :aria-checked="!!modelValue" :disabled="disabled" @click="emit('update:modelValue',!modelValue)">
+  <button type="button" class="preference-switch" role="switch" :aria-label="tr(label)" :aria-describedby="descriptionId" :aria-checked="!!modelValue" :disabled="disabled" @click="emit('update:modelValue',!modelValue)">
    <span class="switch-track" aria-hidden="true"><span class="switch-thumb"/></span>
   </button>
  </div>

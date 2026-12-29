@@ -171,18 +171,18 @@ fn audio_channels(settings: &Settings, cwd: &Path, input: &Path) -> Result<u32, 
     String::from_utf8_lossy(&output.stdout).trim().parse().map_err(|_| "FFprobe: не определено число каналов".into())
 }
 fn is_hevc(r: &Request) -> bool {
-    r.preset.starts_with("hevc") || (r.preset == "custom" && r.custom_codec == "hevc_nvenc")
+    r.preset.starts_with("hevc") || (r.preset == "custom" && ["hevc_nvenc", "hevc_vulkan", "libx265"].contains(&r.custom_codec.as_str()))
 }
 // Only encoder options are accepted. No input/output, mapping or shell arguments.
 fn custom_video_args(r: &Request) -> Result<Vec<&str>, String> {
-    if !["h264_nvenc", "hevc_nvenc"].contains(&r.custom_codec.as_str()) {
-        return Err("Выберите кодек NVENC".into());
+    if !["h264_nvenc", "hevc_nvenc", "libx264", "libx265", "h264_vulkan", "hevc_vulkan", "av1_vulkan"].contains(&r.custom_codec.as_str()) {
+        return Err("Выберите поддерживаемый видеокодек".into());
     }
     let args: Vec<&str> = r.custom_args.split_whitespace().collect();
     if args.is_empty() || args.len() > 160 || args.len() % 2 != 0 {
         return Err("Параметры должны состоять из пар: -ключ значение".into());
     }
-    const ALLOWED: &[&str] = &["preset","tune","rc","cq","b:v","multipass","rc-lookahead","g","bf","b_ref_mode","spatial-aq","aq-strength","temporal-aq","profile:v","pix_fmt","tier","level","nonref_p","no-scenecut","qmin","qmax","bufsize","maxrate","minrate","gpu","surfaces","strict_gop","zerolatency","weighted_pred","b_adapt","forced-idr"];
+    const ALLOWED: &[&str] = &["preset","tune","rc","cq","crf","b:v","multipass","rc-lookahead","g","bf","b_ref_mode","spatial-aq","aq-strength","temporal-aq","profile:v","pix_fmt","tier","level","nonref_p","no-scenecut","qmin","qmax","bufsize","maxrate","minrate","gpu","surfaces","strict_gop","zerolatency","weighted_pred","b_adapt","forced-idr"];
     for pair in args.chunks_exact(2) {
         let key = pair[0].strip_prefix('-').unwrap_or("");
         let key = key.strip_suffix(":v:0").unwrap_or(key);
@@ -231,6 +231,7 @@ fn validate(r: &Request) -> Result<(), String> {
         "encode" => {
             if r.preset == "custom" {
                 custom_video_args(r)?;
+                if r.custom_codec.ends_with("_vulkan") && !["", "none"].contains(&r.gpu_decode.as_str()) { return Err("Для кодирования Vulkan выберите GPU Decode: none (CPU). Кадры загружаются в Vulkan автоматически.".into()); }
             } else if !["h264_max", "h264_balanced", "hevc_main10", "hevc_balanced"]
                 .contains(&r.preset.as_str())
                 || !(1..=51).contains(&r.cq)
@@ -404,13 +405,15 @@ pub(crate) fn scan(r: &Request) -> Result<Vec<Row>, String> {
                 )
             }
             "encode" if vid => (
-                if is_hevc(r) {
+                if r.preset == "custom" && r.custom_codec == "av1_vulkan" {
+                    "_av1"
+                } else if is_hevc(r) {
                     "_hevc"
                 } else {
                     "_h264"
                 },
                 encode_format(r),
-                "NVENC",
+                if r.preset == "custom" && r.custom_codec.ends_with("_vulkan") { "Vulkan" } else if r.preset == "custom" && r.custom_codec.starts_with("lib") { "CPU" } else { "NVENC" },
             ),
             "rename" if mat => ("_names", e.as_str(), "mkvpropedit"),
             "flags" if mat => ("_flags", e.as_str(), "mkvpropedit"),
@@ -663,6 +666,9 @@ fn encode_format(r: &Request) -> &str {
 }
 fn encode_input(c: &mut Command, r: &Request) {
     c.args(["-hide_banner", "-nostdin", "-loglevel", "warning", "-stats", "-n"]);
+    if r.preset == "custom" && r.custom_codec.ends_with("_vulkan") {
+        c.args(["-init_hw_device", "vulkan=vk:0", "-filter_hw_device", "vk"]);
+    }
     if !r.gpu_decode.is_empty() && r.gpu_decode != "none" {
         c.args(["-hwaccel", &r.gpu_decode]);
     }
@@ -734,6 +740,7 @@ fn nvenc_args(c: &mut Command, r: &Request) {
         c.args(["-map", "0"]);
     }
     if r.preset == "custom" {
+        if r.custom_codec.ends_with("_vulkan") { c.args(["-vf", "format=nv12,hwupload"]); }
         c.args(["-c", "copy", "-c:v", &r.custom_codec]);
         c.args(r.custom_args.split_whitespace());
         return;
@@ -880,7 +887,7 @@ pub(crate) fn execute(
                 c.arg(format!("-edit={},{:+}ms", r.timestamp, delay));
             }
             c.arg("-progressnumbers");
-            engine::eac_audio_options(&mut c, s, &row.input, &temp);
+            engine::eac_audio_options(&mut c, s, &row.input, &temp)?;
             engine::single(c, "eac3to", cancel, log)?;
         }
         "convert" if r.format == "qaac" => qaac(row, r, s, &temp, cwd, cancel, log)?,
@@ -1454,7 +1461,7 @@ mod tests {
     #[ignore = "requires the locally installed multimedia tools"]
     fn multimedia_smoke() {
         let d = tempfile::tempdir().unwrap();
-        let s = Settings::default();
+        let s = Settings::for_tool_tests();
         let input = d.path().join("sample ! +.mkv");
         let audio = d.path().join("sample ! +.flac");
         let status = Command::new(&s.tools.ffmpeg)
@@ -1651,6 +1658,21 @@ mod custom_preset_tests {
             r.custom_args=invalid.into();
             assert!(encode_preview(&r).is_err());
         }
+    }
+    #[test]
+    fn vulkan_and_cpu_presets_keep_managed_input_and_output() {
+        let mut r = Request {kind:"encode".into(), preset:"custom".into(), custom_codec:"hevc_vulkan".into(),custom_args:"-b:v 6M".into(),gpu_decode:"none".into(), ..Default::default()};
+        let preview = encode_preview(&r).unwrap();
+        assert!(preview.contains("-init_hw_device vulkan=vk:0 -filter_hw_device vk"));
+        assert!(preview.contains("-vf format=nv12,hwupload -c copy -c:v hevc_vulkan"));
+        r.gpu_decode = "cuda".into();
+        assert!(encode_preview(&r).is_err());
+        r.gpu_decode = "none".into();
+        r.custom_codec = "libx265".into();
+        r.custom_args = "-preset medium -crf 20".into();
+        let preview = encode_preview(&r).unwrap();
+        assert!(preview.contains("-c:v libx265 -preset medium -crf 20"));
+        assert!(!preview.contains("hwupload"));
     }
     #[test]
     fn audio_profiles_are_codec_specific() {

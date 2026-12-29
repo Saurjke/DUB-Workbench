@@ -541,3 +541,17 @@ textarea::placeholder{color:var(--dub-c-77828c)}
 .sync-segments button{height:34px;padding:0 13px;border:1px solid transparent;border-radius:5px;background:transparent;color:var(--muted);font-size:13px;font-weight:500}
 .sync-segments button:hover:not(:disabled){color:var(--dub-c-e5e8ea);background:var(--surface)}
 .sync-segments button[aria-selected="true"]{color:var(--accent);background:var(--surface);border-color:var(--border)}
+
+/* Top-layer select menus are anchored to their trigger, not the scroll container. */
+.select-menu[popover]{position:fixed;inset:auto;margin:0;box-sizing:border-box;overscroll-behavior:contain}.select-menu[popover]::backdrop{background:transparent;pointer-events:none}
+
+/* Shared form help: match the FPS result-format block's 16px section gap. */
+:root{--space-help:var(--space-section)}
+.qaac-settings-grid{grid-template-columns:minmax(0,1fr)}
+.custom-preset-editor{row-gap:var(--space-help)}
+.preset-command{gap:var(--space-label)}
+.mux-settings-body{row-gap:var(--space-help)}
+.mux-output-grid .field:has(:disabled)>.field-label{color:var(--muted);opacity:.65}
+:where(.field,.pref-row,.mux-field,.preset-command,.mux-source-field)>small:not(.switch-description){margin-top:calc(var(--space-help) - var(--space-label));line-height:1.55}
+:where(.tool-options fieldset,.custom-preset-editor,.preferences,.mux-settings-group)>small{margin:0;line-height:1.55}
+.batch-queue-actions .icon-button{width:38px;min-width:38px}
