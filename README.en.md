@@ -1,108 +1,155 @@
-<p align="center"><img src="docs/assets/logo.png" width="100" alt="DUB Workbench logo"></p>
-<h1 align="center">DUB Workbench</h1>
-<p align="center"><b>Audio and video workstation</b><br>Dub synchronization, track processing and batch Matroska muxing in one desktop application.</p>
-<p align="center"><a href="README.md">Русский</a> · English</p>
 <p align="center">
+  <img src="docs/assets/logo.png" width="100" alt="DUB Workbench logo">
+</p>
+<h1 align="center">DUB Workbench</h1>
+<p align="center"><a href="README.md">Русский</a> · English</p>
+<p align="center"><b>Audio dubs, subtitles, chapters and MKV assembly — in one place.</b></p>
+<p align="center">
+  <img src="https://img.shields.io/badge/development-v0.3.52-51cbb1?style=flat-square" alt="Development v0.3.52">
+  <img src="https://img.shields.io/badge/Windows-x64-68a9da?style=flat-square" alt="Windows x64">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-51cbb1?style=flat-square&logo=opensourceinitiative&logoColor=white" alt="License: MIT"></a>
+  <img src="https://img.shields.io/badge/Rust-Tauri_2-f4c478?style=flat-square" alt="Rust and Tauri 2">
 </p>
 
 ![DUB Workbench home](docs/assets/home.png)
 
-DUB Workbench brings common media processing workflows into one graphical interface. Configure jobs, preview settings, monitor progress and run the installed command-line tools without manually assembling commands or batch files. The app uses Rust, Tauri 2, Vue 3 and TypeScript.
+DUB Workbench is a desktop companion for building a personal media library from different releases of the same movie or series. You might have excellent Blu-ray video, a dub from another release and subtitles that appear too early or too late. Instead of juggling command-line tools and BAT files, compare the tracks, correct their timing and assemble the finished MKV in one application.
 
-## License
+It works with local files without uploading them to a server, using familiar tools: FFmpeg, eac3to, QAAC and MKVToolNix.
 
-DUB Workbench's own code is licensed under the [MIT License](LICENSE), allowing use, modification and distribution, including commercial use, with the copyright and license notices preserved. Third-party libraries and external tools remain subject to their own licenses and notices.
+> The documentation and screenshots show the **v0.3.52** development version. The source in the main branch is still v0.3.31; the newer features are documented separately from the published build.
 
-## Features
+## What you can do
 
-| Tool | Purpose |
+| Tool | When to use it |
 | --- | --- |
-| **Audio Sync** | Compare reference and alternate audio, estimate delay, relative speed and possible editing differences. |
-| **Batch comparison** | Automatically match unambiguous episode numbers or filenames, adjust alignment manually, review individual results. |
-| **MKV Merge** | Batch mux video, audio, subtitles, chapters and attachments without re-encoding. |
-| **Batch delay** | Apply signed delays from folder names or manually, create folders from lists. |
-| **Audio FPS conversion** | Adjust audio duration for different frame-rate workflows. |
-| **Audio tracks** | Change track order, languages, names and default flags; add external audio. |
-| **Audio encoding** | Convert audio with FFmpeg and QAAC, with configurable quality. |
-| **Video encoding** | NVIDIA NVENC, CPU and Vulkan Video where supported, GPU decode selection and custom presets. |
-| **Metadata and renaming** | Batch edit file properties and names. |
-| **Other operations** | Insert or cut audio segments, collect processed files, remove audio tracks. |
+| **Audio Sync** | Find the offset between an original and an alternate audio track, or detect a speed mismatch. |
+| **Subtitle Sync** | Shift every cue in ASS, SSA or SRT subtitles, individually or for a whole season. |
+| **Chapter Sync** | Adjust Matroska XML chapter timestamps while preserving labels and structure. |
+| **Batch Delay** | Apply audio offsets from folder names such as `-990`, create folders from a delay list, or enter an offset manually. |
+| **MKV Merge** | Combine video, multiple dubs, subtitles, chapters and fonts without re-encoding. |
+| **Audio FPS** | Change audio speed to match releases with different frame rates. |
+| **Audio and video encoding** | Convert formats and choose quality settings, encoders and presets. |
+| **Audio tracks** | Change track order, language, name and flags, or add an external track. |
+| **Metadata, renaming and other operations** | Batch-edit file properties and names, cut or insert segments, collect outputs and remove unwanted audio tracks. |
 
-## Audio Sync
+## From comparison to a finished release
 
-Compare audio tracks from different releases using shared acoustic features, local waveform refinement and stereo difference information when available. The tool estimates a constant offset or relative speed, shows an interactive delay graph and control measurements, and distinguishes confirmed from provisional or unreliable results.
+### 1. Audio Sync — find the offset
 
-![Audio Sync report](docs/assets/audio-sync-detail.png)
+Select the reference and alternate audio tracks. Audio Sync compares several points in the recordings and reports the offset, correlation, estimated precision and control measurements. Its report can also reveal possible differences in speed or editing.
 
-In batch mode, reference and alternate tracks are displayed in aligned columns. Missing episodes remain unmatched. The review queue shows per-pair status, progress, delay and correlation; the detail dialog contains the full report. Copying includes every queue row, with approximate estimates marked and missing results shown as dashes. Every row can be transferred to the delay workflow; confirmed constant delays are numeric, other rows are dashes and do not create folders.
+![Single-file Audio Sync comparison](docs/assets/audio-sync.png)
 
-![Batch matching](docs/assets/audio-sync-batch-matching.png)
+![Audio Sync results](docs/assets/audio-sync-detail.png)
+
+For a whole season, batch comparison matches episodes by number or filename. Check the pairs and adjust them before analysis. The local report cache restores prior results when files, streams and analysis parameters are unchanged.
+
+![Episode matching](docs/assets/audio-sync-batch-matching.png)
 
 ![Batch analysis queue](docs/assets/audio-sync-batch-queue.png)
 
-![Individual pair report](docs/assets/audio-sync-batch-detail.png)
+Green results indicate a confirmed constant shift; yellow results are preliminary estimates. Open each pair's report for details, and review preliminary results manually. Audio alone cannot reveal an exact video frame rate, and different edits may require manual correction.
 
-Audio alone cannot reliably reveal the actual video frame rate. Relative tempo estimates and precision indicators are not guarantees; different edits and weak matches may require manual verification. Confirmed constant delays can be transferred to the batch delay workflow.
+<details>
+<summary>Detailed episode report</summary>
 
-[Audio Sync algorithm documentation (Russian)](AUDIO-SYNC.md).
+![Control measurements](docs/assets/audio-sync-batch-detail.png)
 
-## MKV Merge
+</details>
 
-Organize media files into groups, align external audio/subtitles with video, select track order and default flags, add chapters and common or individual attachments, and review the job queue before muxing.
+### 2. Correct audio, subtitles and chapters
 
-![MKV matching](docs/assets/mkv-matching.png)
+Send delays directly from Audio Sync to the folder-creation list, Subtitle Sync or Chapter Sync. Folder creation deduplicates repeated offsets; subtitle and chapter correction retains episode-specific assignments.
 
-![Mux queue](docs/assets/mkv-merge.png)
+**Batch Delay.** Select a root directory containing subfolders named by offset. The app builds the queue and selects a compatible processing method. Supported formats can be shifted without re-encoding; frame-based accuracy depends on the format. Zero delay produces a copy.
 
-## Encoding and preferences
+![Batch Delay](docs/assets/batch-delay.png)
 
-Encoding quality, presets and output containers are configurable. Custom presets support CPU encoding (libx264/libx265), NVIDIA NVENC and Vulkan Video (H.264, HEVC, AV1, subject to FFmpeg, driver and GPU support). Vulkan encoding uses CPU decoding and NV12 (8-bit) frame upload. Test a draft preset before saving: the app encodes a short clip to a temporary file without modifying the source, or uses a synthetic test pattern when no source is selected.
+**Subtitle Sync.** Apply one offset to the start and end of every cue, not just the first one. For example, `-990 ms` moves the cues 990 ms earlier. Use single or batch correction, with editable offsets per episode. ASS/SSA has 10 ms timestamp resolution and SRT has 1 ms; cues crossing the beginning of the video are handled at zero.
 
-Switch between Russian and English in Settings → General. The selection is persisted locally; external tool logs retain their original wording. Light and dark themes, accent colors and diagnostics are also available.
+![Subtitle Sync](docs/assets/subtitle-sync.png)
+
+**Chapter Sync.** Shift chapter start and end timestamps, including nested Matroska XML chapters. Names, UIDs and structure are preserved, and negative timestamps are clamped to zero.
+
+![Chapter Sync](docs/assets/chapter-sync.png)
+
+Both tools keep the originals and write `-new` copies one directory above the source folder. For example, `Ru Subs/Full/01.ass` becomes `Ru Subs/01-new.ass`.
+
+### 3. MKV Merge — bring everything together
+
+Add the source videos, groups of dubs, subtitles, chapters and attachments such as fonts. Check episode matching, adjust languages, track names, delays and flags, and customize individual jobs when needed.
+
+![MKV Merge track matching](docs/assets/mkv-matching.png)
+
+The queue is prepared before processing starts. Separate audio and subtitle counters open the settings for each job. Progress and status are visible during muxing, controls are available above and below the queue, and the interface unlocks after processing.
+
+![MKV Merge queue](docs/assets/mkv-merge.png)
+
+Muxing does not re-encode or remove the originals.
+
+## Encoding and other operations
+
+Video encoding features FFmpeg presets, including NVIDIA NVENC, CPU (libx264/libx265) and Vulkan Video when supported by the hardware, driver and FFmpeg build. Test a custom preset on a short clip before committing to a lengthy job.
 
 ![Video encoding](docs/assets/video-encoding.png)
 
+Audio tools support conversion, FPS adjustment, quality settings for QAAC, MP3 and OGG, and additional eac3to/FFmpeg options where supported. BAT export is available in applicable sections.
+
+## Getting started
+
+The setup wizard helps you locate external tools and choose interface and audio preferences. Reopen it from the header whenever you need to. Changes are saved only at the end; if a tool is missing, the app warns you and prevents dependent operations from running.
+
+![Welcome screen](docs/assets/setup-welcome.png)
+
+<details>
+<summary>Interface setup and completion</summary>
+
+![Interface preferences](docs/assets/setup-interface.png)
+
+![Setup complete](docs/assets/setup-finish.png)
+
+</details>
+
+Choose Russian or English, light or dark appearance, custom accent colors, smooth transitions, notifications and diagnostic logs. Preferences, window size and last-used folders for individual workflows persist between sessions.
+
+![Light appearance](docs/assets/settings-light.png)
+
+<details>
+<summary>Audio quality settings</summary>
+
 ![Audio settings](docs/assets/settings-audio.png)
 
-## Build on Windows
+</details>
 
-Requirements:
+## Build and run
 
-- Windows x64 with Microsoft Edge WebView2 Runtime.
-- [Rust stable](https://rustup.rs/) (x86_64-pc-windows-msvc).
-- [Microsoft C++ Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with Desktop development with C++.
-- [Node.js LTS](https://nodejs.org/) and npm to rebuild the frontend. The packaged dist directory allows the build script to use the prebuilt frontend when Node.js is unavailable.
+For Windows x64:
+- [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/).
+- [Rust](https://rustup.rs/) (stable, x86_64-pc-windows-msvc target) and [Microsoft C++ Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with Desktop development with C++.
+- [Node.js LTS](https://nodejs.org/) and npm to rebuild the frontend; the current script can use a packaged dist without Node.js.
 
-Clone or download the repository, then run `build-windows.cmd` from its root. When compilation succeeds, launch `release-v0.3.31/dub-workbench.exe`. Configure paths to the required external tools in Settings.
+Download the desired source version, run `build-windows.cmd` from the project root and wait for the build to finish. The executable appears in `release-v<version>`. Then configure the paths to the external utilities.
 
-| External tool | Purpose |
+### External tools
+
+| Tool | Purpose |
 | --- | --- |
-| [eac3to](https://www.videohelp.com/software/eac3to) | Audio delay, FPS conversion and format processing |
-| [FFmpeg](https://ffmpeg.org/download.html) | Media analysis and encoding (including FFprobe) |
-| [QAAC](https://github.com/nu774/qaac/releases) | AAC / ALAC encoding using Apple CoreAudio |
-| [MKVToolNix](https://mkvtoolnix.download/downloads.html) | Matroska muxing and metadata editing |
+| [eac3to](https://www.videohelp.com/software/eac3to) | Audio delay, FPS adjustments and audio conversion. |
+| [FFmpeg](https://ffmpeg.org/download.html) | Audio Sync, media conversion and encoding. |
+| [QAAC](https://github.com/nu774/qaac/releases) | AAC/ALAC encoding using compatible Apple CoreAudio. |
+| [MKVToolNix](https://mkvtoolnix.download/downloads.html) | mkvmerge for muxing; mkvpropedit for container metadata. |
 
-Recommended versions: eac3to **4.05+** and QAAC **2.87+** (prefer 2.89). Audio settings support optional LUFS/true-peak measurement and dBTP normalization (4.05+), as well as Dolby DRC/DialNorm during PCM/FLAC decoding (4.01+). New features are off by default and version-checked before processing. QAAC receives PCM from FFmpeg and requires a matching Apple CoreAudioToolbox architecture. eac3to 4.04 fixes delay handling for non-48 kHz E-AC3; eac3to 4.02 and later are 64-bit. [eac3to history](https://www.videohelp.com/software/eac3to/version-history) · [QAAC history](https://www.videohelp.com/software/qaac/version-history).
+Install these tools separately; they are not bundled in the executable. eac3to 4.05 or newer is recommended for advanced parameters. Hardware encoding availability depends on your system.
 
-External tools are not bundled; install them separately. QAAC and NVENC require compatible components or hardware. User preferences and window geometry are stored in the user's configuration directory, not beside the EXE.
+## History and feedback
 
-Media analysis runs locally, without uploading audio. Source files are not overwritten by muxing. Review operation settings before processing; some file-management tools can move files. The application UI is currently Russian; screenshots use demonstration inputs and illustrative results.
+Read the full [CHANGELOG.md](CHANGELOG.md) and [Audio Sync notes](AUDIO-SYNC.md). The in-app release history is accessible from the version number in the sidebar.
 
-## History and credits
+The project is developed iteratively around real media-library workflows. Found a bug? Open an [issue](https://github.com/Saurjke/DUB-Workbench/issues) with the version, file format, steps to reproduce and the error message. Do not share personal data or media without authorization.
 
-[Changelog (Russian)](CHANGELOG.md) · [Technical overview](docs/technical-overview.md)
+Screenshots are captured from the v0.3.52 interface using fictional filenames and simulated results to demonstrate the workflows, not real analysis measurements.
 
-The project uses Rust, Tauri 2, Vue 3, TypeScript and Vite. Development studied approaches from [MKV Muxing Batch GUI](https://github.com/yaser01/mkv-muxing-batch-gui) and [BeautifulRust](https://github.com/morganlinton/BeautifulRust). Their license notices are retained; external utilities have their own licensing terms.
+## License and credits
 
-Report bugs and suggestions in Issues. Include the app version, file format and reproducible steps. Do not share private data or media without authorization.
-
-### What’s new in 0.3.31
-
-- Batch delay: two explicit processing types, compatible method selection, format warnings and MP3/AAC whole-frame shifting. Zero delay copies the source.
-- Audio Sync: measured deviation map, common confirmed mean when spread is at most 40 ms, complete transfer of rows with placeholders for unknown results.
-- MKV Merge: aligned video and MKV title fields, clearer disabled controls and consistent checkbox spacing; track presets temporarily removed.
-
-### Batch delay modes
-
-Without re-encoding: eac3to (WAV/W64/FLAC, AC3/E-AC3/DTS), or whole-frame ADTS AAC-LC and MP3; automatic mode combines both. MKA/M4A/OGG/Opus require a different method. MP3 cuts require an independent frame within 100 ms; obsolete Xing/Info/VBRI and ID3 metadata are omitted for nonzero shifts. The actual shift is logged. Re-encoding: retain the format for AAC/MP3/OGG/Opus/MKA/M4A or convert to M4A (QAAC) or AC3 (FFmpeg). Incompatible files are blocked; zero delay copies the original.
+DUB Workbench uses Rust, Tauri 2, Vue 3 and TypeScript and is available under the [MIT License](LICENSE). The project has studied approaches from [MKV Muxing Batch GUI](https://github.com/yaser01/mkv-muxing-batch-gui) and recommendations from [BeautifulRust](https://github.com/morganlinton/BeautifulRust). Third-party notices are retained; external utilities have their own licensing terms.
