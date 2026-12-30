@@ -2,10 +2,17 @@
 <h1 align="center">DUB Workbench</h1>
 <p align="center"><b>Audio and video workstation</b><br>Dub synchronization, track processing and batch Matroska muxing in one desktop application.</p>
 <p align="center"><a href="README.md">Русский</a> · English</p>
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-51cbb1?style=flat-square&logo=opensourceinitiative&logoColor=white" alt="License: MIT"></a>
+</p>
 
 ![DUB Workbench home](docs/assets/home.png)
 
 DUB Workbench brings common media processing workflows into one graphical interface. Configure jobs, preview settings, monitor progress and run the installed command-line tools without manually assembling commands or batch files. The app uses Rust, Tauri 2, Vue 3 and TypeScript.
+
+## License
+
+DUB Workbench's own code is licensed under the [MIT License](LICENSE), allowing use, modification and distribution, including commercial use, with the copyright and license notices preserved. Third-party libraries and external tools remain subject to their own licenses and notices.
 
 ## Features
 
