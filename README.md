@@ -9,6 +9,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/version-0.3.31-51cbb1?style=flat-square" alt="Version 0.3.31">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-51cbb1?style=flat-square&logo=opensourceinitiative&logoColor=white" alt="License: MIT"></a>
   <img src="https://img.shields.io/badge/Windows-x64-68a9da?style=flat-square" alt="Windows x64">
   <img src="https://img.shields.io/badge/Rust-Tauri_2-f4c478?style=flat-square" alt="Rust and Tauri 2">
   <img src="https://img.shields.io/badge/Vue_3-TypeScript-51cbb1?style=flat-square" alt="Vue 3 and TypeScript">
@@ -17,6 +18,10 @@
 ![Главная страница DUB Workbench](docs/assets/home.png)
 
 DUB Workbench объединяет повседневные операции с медиафайлами в одном графическом интерфейсе. Вместо ручного составления команд и множества BAT-файлов можно сформировать очередь, настроить параметры, проверить результат и запустить обработку. Программа использует локально установленные инструменты FFmpeg, eac3to, QAAC и MKVToolNix.
+
+## Лицензия
+
+Собственный код DUB Workbench распространяется по [лицензии MIT](LICENSE). Она разрешает использование, изменение и распространение, включая коммерческое, при сохранении уведомления об авторских правах и текста лицензии. Сторонние библиотеки и внешние утилиты регулируются собственными лицензиями; соответствующие уведомления сохраняются.
 
 ## Возможности
 
