@@ -1,15 +1,20 @@
 //! DUB Workbench desktop application, Tauri commands and event bridge.
+mod subtitle_sync;
+mod chapter_sync;
+mod sync_output;
 mod audio_sync;
+mod audio_sync_cache;
 mod engine;
 mod guides;
 mod model;
 mod mux;
+mod mux_cache;
 mod operations;
 mod runner;
 mod tool_versions; 
 mod window_state;
 use model::{Engine, Scan, Settings, Task};
-use operations::{Request, Row, TrackInfo};
+use operations::{Request, TrackInfo};
 use runner::Runner;
 use serde::Serialize;
 use std::{
@@ -87,6 +92,36 @@ fn open_tool_update(tool: String) -> Result<(), String> {
     guides::open_update(&tool)
 }
 
+fn dialog_directory(candidates: &[String], home: &Path) -> PathBuf {
+    for candidate in candidates {
+        let path = Path::new(candidate);
+        if !path.is_absolute() { continue; }
+        if path.is_dir() { return path.to_path_buf(); }
+        if path.is_file() {
+            if let Some(parent) = path.parent() { return parent.to_path_buf(); }
+        }
+    }
+    home.to_path_buf()
+}
+#[tauri::command]
+async fn dialog_start_directory(app: AppHandle, candidates: Vec<String>) -> Result<String, String> {
+    let home = app.path().home_dir().map_err(|e| e.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || dialog_directory(&candidates, &home).to_string_lossy().into_owned())
+        .await.map_err(|e| e.to_string())
+}
+#[cfg(test)]
+#[test]
+fn remembered_dialog_directory_uses_only_existing_paths() {
+    let d=tempfile::tempdir().unwrap();
+    let home=d.path().join("home");fs::create_dir(&home).unwrap();
+    let a=d.path().join("original");fs::create_dir(&a).unwrap();
+    let f=a.join("track.flac");fs::write(&f,b"fixture").unwrap();
+    let missing=d.path().join("missing").to_string_lossy().into_owned();
+    assert_eq!(dialog_directory(&[],&home),home);
+    assert_eq!(dialog_directory(&[missing.clone()],&home),home);
+    assert_eq!(dialog_directory(&[missing,f.to_string_lossy().into_owned()],&home),a);
+    assert_eq!(dialog_directory(&[a.to_string_lossy().into_owned()],&home),a);
+}
 #[tauri::command]
 async fn scan_folders(root: String, mode: Option<String>) -> Result<Scan, String> {
     tauri::async_runtime::spawn_blocking(move || model::scan_with_mode(Path::new(&root), mode.as_deref().unwrap_or("auto")))
@@ -204,8 +239,8 @@ async fn inspect_tracks(path: String, settings: Settings) -> Result<Vec<TrackInf
     .map_err(|e| e.to_string())?
 }
 #[tauri::command]
-async fn scan_tool(request: Request) -> Result<Vec<Row>, String> {
-    tauri::async_runtime::spawn_blocking(move || operations::scan(&request))
+async fn scan_tool(request: Request) -> Result<operations::Preview, String> {
+    tauri::async_runtime::spawn_blocking(move || operations::preview_scan(&request))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -287,6 +322,8 @@ async fn run_tool(
 }
 
 #[tauri::command]
+fn audio_preview(request: Request) -> Result<String, String> { operations::audio_preview(&request) }
+#[tauri::command]
 fn encode_preview(request: Request) -> Result<String, String> {
     operations::encode_preview(&request)
 }
@@ -324,6 +361,25 @@ fn save_reference(path: String, content: String) -> Result<(), String> {
     f.write_all(content.as_bytes()).map_err(|e| e.to_string())
 }
 
+// Only exports the embedded original script, without changing its encoding or line endings.
+#[tauri::command]
+fn save_original_bat(path: String, bytes: Vec<u8>) -> Result<(), String> {
+    let p = Path::new(&path);
+    if !p.is_absolute()
+        || !p.extension().is_some_and(|e| e.eq_ignore_ascii_case("bat"))
+        || bytes.len() > 4_000_000
+    {
+        return Err("Некорректный путь или размер файла".into());
+    }
+    use std::io::Write;
+    let mut f = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(p)
+        .map_err(|e| format!("Выберите новое имя файла: {e}"))?;
+    f.write_all(&bytes).map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 async fn mux_list(path: String, kind: String, filter: String) -> Result<Vec<String>, String> {
     tauri::async_runtime::spawn_blocking(move || mux::list(&path, &kind, &filter))
@@ -337,8 +393,8 @@ async fn mux_inspect(path: String, settings: Settings) -> Result<mux::Info, Stri
         .map_err(|e| e.to_string())?
 }
 #[tauri::command]
-async fn mux_plan(request: mux::Request, settings: Settings) -> Result<Vec<mux::Job>, String> {
-    tauri::async_runtime::spawn_blocking(move || mux::plan(&request, &settings))
+async fn mux_plan(request: mux::Request, source_info: Option<std::collections::HashMap<String, mux::Info>>) -> Result<Vec<mux::Job>, String> {
+    tauri::async_runtime::spawn_blocking(move || mux::preview(&request, &source_info.unwrap_or_default()))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -357,18 +413,13 @@ async fn mux_run(
     let guard = state.inner().try_start()?;
     tauri::async_runtime::spawn_blocking(move || {
         let cancel = guard.cancellation();
-        let mut planned: std::collections::HashMap<_, _> = mux::plan(&request, &settings)?
-            .into_iter()
-            .map(|j| (j.input.clone(), j))
-            .collect();
-        let jobs: Vec<_> = selected
-            .iter()
-            .filter_map(|id| planned.remove(id))
-            .filter(|j| j.warning.is_none())
-            .collect();
-        if jobs.len() != selected.len() || jobs.is_empty() {
-            return Err("Очередь изменилась".into());
-        }
+        mux::validate_request(&request)?;
+        let mut unique = HashSet::new();
+        let indices: Vec<_> = selected.iter().map(|id| {
+            if !unique.insert(id) { return Err("Очередь содержит повторное задание".to_string()); }
+            request.videos.iter().position(|v| &v.path == id).ok_or_else(|| "Очередь изменилась".to_string())
+        }).collect::<Result<_,_>>()?;
+        if indices.is_empty() { return Err("Очередь изменилась".into()); }
         let log_file = if request.keep_log {
             let file = tempfile::Builder::new()
                 .prefix("DUB-MKV-Merge-")
@@ -409,14 +460,16 @@ async fn mux_run(
                 let _ = app.emit("mux-log", LogEvent { message, error });
             }
         });
-        let total = jobs.len();
+        let total = indices.len();
         let mut abort = false;
-        for (i, j) in jobs.iter().enumerate() {
+        let mut output_names = HashSet::new();
+        for (i, index) in indices.into_iter().enumerate() {
+            let input_path = &request.videos[index].path;
             let event = |status: &str, message: String, done| {
                 let _ = app.emit(
                     "mux-job",
                     JobEvent {
-                        input: j.input.clone(),
+                        input: input_path.clone(),
                         status: status.into(),
                         output_size: if status == "done" {
                             fs::metadata(&message).ok().map(|m| m.len())
@@ -436,10 +489,10 @@ async fn mux_run(
                 event("cancelled", "Отменено".into(), i + 1);
                 continue;
             }
-            event("running", "Объединение".into(), i);
+            event("preparing", "Проверка дорожек задания".into(), i);
             let job_logger: engine::Log = Arc::new({
                 let app = app.clone();
-                let input = j.input.clone();
+                let input = input_path.clone();
                 let logger = Arc::clone(&logger);
                 move |message, error| {
                     if let Some(percent) = mux::progress_percent(&message) {
@@ -451,7 +504,13 @@ async fn mux_run(
                     logger(message, error);
                 }
             });
-            match mux::run(j, &request, &settings, cancel, &job_logger) {
+            let result = mux::build_job(&request, index, &settings, cancel).and_then(|job| {
+                if !output_names.insert(job.output.to_lowercase()) { return Err(format!("Коллизия выходных имён: {}",job.output)); }
+                if let Some(warning) = &job.warning { return Err(warning.clone()); }
+                event("running", "Объединение".into(), i);
+                mux::run(&job, &request, &settings, cancel, &job_logger, || event("finalizing", "Сохранение результата".into(), i))
+            });
+            match result {
                 Ok(path) => event("done", path, i + 1),
                 Err(e) => {
                     logger(e.clone(), true);
@@ -485,10 +544,36 @@ async fn audio_sync_analyze(app: AppHandle, state: State<'_, Arc<Runner>>, setti
 ) -> Result<audio_sync::ResultReport, String> {
     let guard = state.inner().try_start()?;
     tauri::async_runtime::spawn_blocking(move || {
-        audio_sync::run(&settings.tools.ffmpeg, &reference, reference_stream, &target, target_stream,
-            guard.cancellation(), |percent, stage| {
-                let _ = app.emit("audio-sync-progress", serde_json::json!({"percent":percent,"stage":stage}));
-            })
+        let dir = app.path().app_local_data_dir().ok().map(|p| p.join("audio-sync-cache"));
+        let progress = |percent: u8, stage: &str| {
+            let _ = app.emit("audio-sync-progress", serde_json::json!({"percent":percent,"stage":stage}));
+        };
+        let (mut report, cached) = audio_sync_cache::analyze(
+            dir.as_deref(), &settings.tools.ffmpeg, &reference, reference_stream, &target, target_stream,
+            guard.cancellation(), &progress, || {
+                audio_sync::run(&settings.tools.ffmpeg, &reference, reference_stream, &target, target_stream,
+                    guard.cancellation(), &progress)
+            })?;
+        report.cached = cached;
+        Ok(report)
+    }).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn subtitle_sync_shift(path: String, delay: i64, state: State<'_, Arc<Runner>>) -> Result<subtitle_sync::ShiftResult, String> {
+    let guard = state.inner().try_start()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = guard;
+        subtitle_sync::shift(&path, delay)
+    }).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn chapter_sync_shift(path: String, delay: i64, state: State<'_, Arc<Runner>>) -> Result<chapter_sync::ShiftResult, String> {
+    let guard = state.inner().try_start()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = guard;
+        chapter_sync::shift(&path, delay)
     }).await.map_err(|e| e.to_string())?
 }
 
@@ -502,6 +587,8 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| { window_state::install(app); Ok(()) })
         .invoke_handler(tauri::generate_handler![
+            subtitle_sync_shift,
+            chapter_sync_shift,
             audio_sync_streams,
             audio_sync_analyze,
             load_settings,
@@ -510,17 +597,20 @@ pub fn run() {
             tool_versions,
             open_tool_update,
             open_project_repository,
+            dialog_start_directory,
             scan_folders,
             run_tasks,
             cancel_tasks,
             scan_tool,
             encode_preview,
+            audio_preview,
             test_encode,
             run_tool,
             inspect_tracks,
             read_delay_file,
             open_tool_guide,
             save_reference,
+            save_original_bat,
             mux_list,
             mux_inspect,
             mux_plan,

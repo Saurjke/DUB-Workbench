@@ -43,6 +43,7 @@ try:
         page.goto("http://127.0.0.1:4178")
         page.locator(".sidebar").get_by_role("button",name="Audio Sync",exact=True).click()
         analyze=page.get_by_role("button",name="Анализ",exact=True)
+        expect(page.locator(".sync-actions .form-informer")).to_contain_text("Анализ без изменения исходных файлов")
         expect(analyze).to_be_disabled()
         page.locator("#sync-reference").fill("D:/original.mkv")
         page.locator("#sync-target").fill("D:/dub.mka")
@@ -56,6 +57,15 @@ try:
         assert page.evaluate("window.__requests.filter(r=>r.cmd==='plugin:dialog|open').at(-1).args.options.defaultPath")=="D:/"
         page.locator(".sync-input").nth(1).locator("button").first.click()
         assert page.evaluate("window.__requests.filter(r=>r.cmd==='plugin:dialog|open').at(-1).args.options.defaultPath")=="E:/dub/"
+        expect(analyze).to_be_enabled()
+        # A fresh app load must use the correct side's directory, not the native last-used directory.
+        page.reload()
+        page.locator(".sidebar").get_by_role("button",name="Audio Sync",exact=True).click()
+        for index, expected in [(0,"D:/"),(1,"E:/dub/"),(0,"D:/")]:
+            page.locator(".sync-input").nth(index).locator("button").first.click()
+            assert page.evaluate("window.__requests.filter(r=>r.cmd==='plugin:dialog|open').at(-1).args.options.defaultPath")==expected
+        page.locator("#sync-reference").fill("D:/original.mkv")
+        page.locator("#sync-target").fill("E:/dub/dub.mka")
         expect(analyze).to_be_enabled()
 
         page.get_by_role("combobox",name="Аудиодорожка — Сравниваемая дорожка").click()
@@ -73,8 +83,10 @@ try:
             page.set_viewport_size({"width":w,"height":850})
             assert page.locator("main").evaluate("(e)=>e.scrollWidth<=e.clientWidth+1"),w
             transfer=page.locator(".sync-transfer button")
-            assert transfer.count()==1
-            assert abs(transfer.bounding_box()["x"]-page.locator(".sync-transfer").bounding_box()["x"])<2,w
+            assert transfer.count()==3
+            assert abs(transfer.first.bounding_box()["x"]-page.locator(".sync-transfer").bounding_box()["x"])<2,w
+            a,b=[transfer.nth(i).bounding_box() for i in range(2)]
+            assert (b["x"]-a["x"]-a["width"]>=11 if abs(a["y"]-b["y"])<1 else b["y"]-a["y"]-a["height"]>=11),(w,a,b)
         page.get_by_role("button",name="Карта расхождений").click()
         expect(page.locator(".heat-track")).to_be_visible()
         assert page.locator(".heat-track").bounding_box()["height"]==150
@@ -83,6 +95,17 @@ try:
         expect(page.get_by_role("button",name="Показать ноль")).to_be_visible()
         page.get_by_role("button",name="Показать ноль").click()
         page.locator(".sync-dot").first.hover()
+        plot=page.locator(".sync-plot").bounding_box()
+        page.mouse.move(plot["x"]+plot["width"]*.4,plot["y"]+plot["height"]*.65)
+        chart_tip=page.locator(".sync-chart-tooltip")
+        expect(chart_tip).to_be_visible()
+        first=chart_tip.bounding_box()
+        page.mouse.move(plot["x"]+plot["width"]*.6,plot["y"]+plot["height"]*.65)
+        page.wait_for_timeout(80)
+        second=chart_tip.bounding_box()
+        assert second["x"]>first["x"]+20
+        page.locator(".sync-dot").first.hover()
+
         expect(page.get_by_role("tooltip")).to_contain_text("Корреляция")
         page.get_by_role("button",name="Передать в список задержек").click()
         entry=page.locator("textarea").first
@@ -90,7 +113,7 @@ try:
         entry.fill("+1452\n-123")
         page.locator(".sidebar").get_by_role("button",name="Audio Sync",exact=True).click()
         page.get_by_role("button",name="Передать в список задержек").click()
-        expect(entry).to_have_value("+1452\n-123\n+1452")
+        expect(entry).to_have_value("+1452")
         page.locator(".sidebar").get_by_role("button",name="Audio Sync",exact=True).click()
         page.get_by_role("button",name="Очистить всё").click()
         expect(page.locator("#sync-reference")).to_have_value("")
@@ -115,7 +138,7 @@ try:
             assert page.locator(".sync-plot polyline").get_attribute("points").count(" ")==8
             page.locator(".sync-dot.outlier").hover()
             expect(page.get_by_role("tooltip")).to_contain_text("797")
-            expect(page.locator(".sync-transfer")).to_have_count(1 if mode=="outlier" else 0)
+            expect(page.locator(".sync-transfer")).to_have_count(1)
         page.evaluate("window.syncMode='waveform'")
         analyze.click()
         expect(page.locator(".sync-hero strong")).to_contain_text("994")
@@ -128,7 +151,7 @@ try:
         analyze.click()
         expect(page.get_by_text("Нестандартный темп",exact=True)).to_be_visible()
         expect(page.get_by_text("R² 0.9998",exact=False)).to_be_visible()
-        expect(page.get_by_role("button",name="Передать в список задержек")).to_be_disabled()
+        expect(page.get_by_role("button",name="Передать в список задержек")).to_be_enabled()
         page.evaluate("window.syncMode='uncertain'")
         analyze.click()
         expect(page.locator(".sync-hero strong")).to_contain_text("Не определена")
@@ -143,7 +166,7 @@ try:
             page.locator(".sidebar").get_by_role("button",name="Audio Sync",exact=True).click()
         expect(page.locator("#sync-reference")).to_have_value("D:/original.mkv")
         header_positions=[]
-        for name in ["Audio Sync","MKV Merge","Переименование","Пакетная задержка"]:
+        for name in ["Audio Sync","MKV Merge","Метаданные","Пакетная задержка"]:
             page.locator(".sidebar").get_by_role("button",name=name,exact=True).click()
             expect(page.locator(".heading h1")).to_be_visible()
             header_positions.append(page.locator(".heading h1").bounding_box())
@@ -167,7 +190,7 @@ try:
         version_button.click()
         assert normal==geometry()
         expect(page.get_by_role("heading",name="История обновлений",exact=True)).to_be_visible()
-        expect(page.locator(".history-release").first).to_contain_text("v0.3.31")
+        expect(page.locator(".history-release").first).to_contain_text("v"+__import__("json").loads((root/"package.json").read_text(encoding="utf8"))["version"])
         expect(page.locator(".history-release.current")).to_have_count(1)
         assert page.locator(".history-release").count()>=20
         titles=page.locator(".history-release h2").all_text_contents()
@@ -178,7 +201,8 @@ try:
         page.locator(".sidebar").get_by_role("button",name="Пакетная задержка",exact=True).click()
         page.get_by_role("button",name="Создать папки из списка").click()
         expect(page.locator("textarea").first).to_have_value("")
-        page.locator(".sidebar").get_by_role("button",name="Переименование",exact=True).click()
+        page.locator(".sidebar").get_by_role("button",name="Метаданные",exact=True).click()
+        page.get_by_role("button",name="Переименование дорожек",exact=True).click()
         expect(page.locator("textarea").first).to_have_value("")
         assert not errors,errors
         print("PASS: Audio Sync inputs, stream selection, IPC, results, uncertain state, widths, navigation")

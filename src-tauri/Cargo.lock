@@ -631,15 +631,18 @@ dependencies = [
 
 [[package]]
 name = "dub-workbench"
-version = "0.3.31"
+version = "0.3.64"
 dependencies = [
+ "quick-xml",
  "regex",
  "serde",
  "serde_json",
+ "sha2",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
  "tempfile",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

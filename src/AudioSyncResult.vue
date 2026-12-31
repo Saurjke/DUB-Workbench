@@ -1,11 +1,13 @@
 <script setup lang="ts">
+import {notify,notifyCount} from './notifications';
 import {t as tr} from './i18n';
 
-import {computed,ref,watch,onBeforeUnmount} from 'vue';
-import {Activity,AlertCircle,Check,Clock,Copy,FolderPlus,Gauge,ListChecks,ZoomIn,ZoomOut,ChartNoAxesCombined,Grid2X2} from 'lucide-vue-next';
-import type {Report,SyncSettings} from './audioSyncTypes';
+import {computed,ref,watch,watchPostEffect,onBeforeUnmount} from 'vue';
+import {tooltipPosition} from './tooltips';
+import {Activity,AlertCircle,Check,Clock,Copy,FolderPlus,Gauge,ListChecks,ZoomIn,ZoomOut,ChartNoAxesCombined,Grid2X2,Captions,Bookmark,Database} from 'lucide-vue-next';
+import {reportDelay,type Report,type SyncSettings} from './audioSyncTypes';
 const props=defineProps<{report:Report;settings:SyncSettings;targetPath:string;targetStream:number;targetStreamCount:number;transferDisabled?:boolean;inDialog?:boolean}>();
-const emit=defineEmits<{transfer:[number]}>();
+const emit=defineEmits<{transfer:[number];subtitle:[];chapter:[]}>();
 const result=computed(()=>props.report);
 const error=ref(''),copied=ref('');
 let copyTimer:ReturnType<typeof setTimeout>|undefined;
@@ -15,7 +17,7 @@ function time(ms:number){
  return [Math.floor(s/3600),Math.floor(s/60)%60,s%60].map(n=>String(n).padStart(2,'0')).join(':')+'.'+String(value%1000).padStart(3,'0');
 }
 function percentScore(n:number){return Math.round(Math.max(0,Math.min(1,n))*100)+'%';}
-const displayedDelay=computed(()=>result.value?.delay_ms??result.value?.provisional_delay_ms??null);
+const displayedDelay=computed(()=>reportDelay(result.value));
 const suspectCount=computed(()=>result.value?.points.filter(p=>p.outlier).length??0);
 const reliable=computed(()=>result.value?.delay_ms!=null);
 const confirmedCount=computed(()=>result.value?.points.filter(p=>p.accepted).length??0);
@@ -41,12 +43,13 @@ const heatPoints=computed(()=>{
 });
 async function copy(value:string,key:string){
  try{
-  await navigator.clipboard.writeText(value);copied.value=key;clearTimeout(copyTimer);copyTimer=setTimeout(()=>copied.value='',1800);
+  await navigator.clipboard.writeText(value);copied.value=key;notify('Скопировано');clearTimeout(copyTimer);copyTimer=setTimeout(()=>copied.value='',1800);
  }catch{
   error.value='Не удалось скопировать. Выделите текст результата и скопируйте вручную.';
  }
 }
 const activeGraphIndex=ref<number|null>(null),detailChart=ref(false);
+const graphPlot=ref<HTMLElement|null>(null),graphTip=ref<HTMLElement|null>(null),graphPointer=ref<{x:number;y:number}|null>(null);
 watch(result,()=>{activeGraphIndex.value=null;detailChart.value=false;heatView.value=false;});
 const chart=computed(()=>{
  const r=result.value, accepted=r?.points.filter(p=>p.accepted)??[];
@@ -60,7 +63,16 @@ const chart=computed(()=>{
  points:r.points.filter(p=>p.accepted||p.outlier).map(point=>({x:Math.min(100,Math.max(0,point.time_ms/Math.max(1,r.reference_ms)*100)),y:Math.max(0,Math.min(100,(max-point.delay_ms)/(max-min)*100)),point}))};
 });
 const activeGraphPoint=computed(()=>activeGraphIndex.value===null?null:chart.value.points[activeGraphIndex.value]??null);
+watchPostEffect(()=>{
+ const point=activeGraphPoint.value,plot=graphPlot.value,tip=graphTip.value,cursor=graphPointer.value;
+ if(!point||!plot||!tip)return;
+ const r=plot.getBoundingClientRect(),t=tip.getBoundingClientRect();
+ const position=tooltipPosition(cursor?.x??r.left+r.width*point.x/100,cursor?.y??r.top+r.height*point.y/100,t.width,t.height,{left:Math.max(0,r.left),top:Math.max(0,r.top),right:Math.min(innerWidth,r.right),bottom:Math.min(innerHeight,r.bottom)});
+ tip.style.left=(position.left-r.left)+'px';tip.style.top=(position.top-r.top)+'px';
+});
+function focusGraph(i:number){graphPointer.value=null;activeGraphIndex.value=i;}
 function trackGraph(e:PointerEvent){
+ graphPointer.value={x:e.clientX,y:e.clientY};
  const rect=(e.currentTarget as HTMLElement).getBoundingClientRect();
  const x=(e.clientX-rect.left)/rect.width*100;
  let best=-1,d=Infinity;chart.value.points.forEach((p,i)=>{if(Math.abs(p.x-x)<d){best=i;d=Math.abs(p.x-x);}});
@@ -70,7 +82,7 @@ onBeforeUnmount(()=>clearTimeout(copyTimer));
 </script>
 <template>
  <section v-if="result" class="panel sync-result">
-  <div class="section-head"><h2>{{tr("Результат анализа")}}</h2><span class="spacer"/><span :class="['sync-status',reliable?'sync-ok':'sync-warn']"><component :is="reliable?Check:AlertCircle" :size="16"/>{{tr(result.status==='constant'?'Постоянный сдвиг':result.status==='drift'?'Различие скорости':result.status==='variable'?'Непостоянная задержка':displayedDelay!==null?'Предварительный результат':'Недостаточно совпадений')}}</span></div>
+  <div class="section-head"><h2>{{tr("Результат анализа")}}</h2><span v-if="result.cached" class="muted sync-cache-label" :data-tooltip="tr('Файлы проверены; использован сохранённый результат.')"><Database :size="14"/> {{tr("Из кэша")}}</span><span class="spacer"/><span :class="['sync-status',reliable?'sync-ok':'sync-warn']"><component :is="reliable?Check:AlertCircle" :size="16"/>{{tr(result.status==='constant'?'Постоянный сдвиг':result.status==='drift'?'Различие скорости':result.status==='variable'?'Непостоянная задержка':displayedDelay!==null?'Предварительный результат':'Недостаточно совпадений')}}</span></div>
   <div class="sync-result-body">
     <div v-if="error" class="alert error" role="alert"><AlertCircle :size="18"/><span>{{tr(error)}}</span><button class="ghost" @click="error=''">{{tr("Закрыть")}}</button></div>
    <div class="sync-hero">
@@ -85,7 +97,7 @@ onBeforeUnmount(()=>clearTimeout(copyTimer));
    <div v-if="result.status==='drift'" class="sync-note">{{tr("До коррекции скорости:")}} {{tr(result.before_delay_ms===null?'—':signed(result.before_delay_ms)+' мс')}}{{tr(". FPS-пара предполагаемая: аудио само по себе не хранит фактический FPS видео.")}}</div>
    <div v-if="result.status==='variable'" class="sync-note">{{tr("Подтверждённые замеры расходятся: возможны монтажные различия или нелинейный сдвиг. Не применяйте одну задержку ко всей дорожке.")}}</div>
    <div v-if="result.status==='constant'&&confirmedCount<result.points.length" class="sync-note">{{tr("Постоянный сдвиг подтверждён на")}} {{tr(confirmedCount)}} {{tr("из")}} {{tr(result.points.length)}} {{tr("участков с охватом")}} {{tr(observedSpan)}}{{tr("% хронометража. Остальные замеры не включены в модель.")}}</div>
-   <div v-if="suspectCount" class="sync-note">{{tr(reliable?'Одиночный грубый выброс исключён после независимой перепроверки соседних и внутренних окон.':result.stereo_recovery?'Отмеченные противоречия не удалось независимо подтвердить. Показана предварительная задержка; автоматическая команда и передача в список задержек недоступны.':'Одиночный грубый выброс не согласуется с основной группой; перепроверка не дала достаточного подтверждения. Автоматическая команда и передача в список задержек недоступны.')}} {{tr("Исходное значение сохранено в таблице и отмечено на графике жёлтым ромбом.")}}</div>
+   <div v-if="suspectCount" class="sync-note">{{tr(reliable?'Одиночный грубый выброс исключён после независимой перепроверки соседних и внутренних окон.':result.stereo_recovery?'Отмеченные противоречия не удалось независимо подтвердить. Показана предварительная задержка; проверьте её перед применением.':'Одиночный грубый выброс не согласуется с основной группой; перепроверка не дала достаточного подтверждения. Проверьте предварительную задержку перед применением.')}} {{tr("Исходное значение сохранено в таблице и отмечено на графике жёлтым ромбом.")}}</div>
    <div v-if="result.status==='uncertain'&&!suspectCount" class="sync-note">{{tr("Недостаточно надёжных замеров или охвата хронометража для единого вывода. Неподтверждённые точки сами по себе не доказывают монтажные различия.")}}</div>
    <div v-if="result.stereo_recovery" class="sync-note sync-neutral">{{tr("Дополнительная проверка: общий сигнал и разность стереоканалов (L−R).")}}<template v-if="result.points.some(p=>p.waveform)"> {{tr("Спорные точки уточнены по форме волны в трёх независимых окнах.")}}</template></div>
    <div class="sync-duration"><span>{{tr("Оригинал:")}} <b>{{tr(time(result.reference_ms))}}</b></span><span>{{tr("Сравниваемая:")}} <b>{{tr(time(result.target_ms))}}</b></span></div>
@@ -96,15 +108,15 @@ onBeforeUnmount(()=>clearTimeout(copyTimer));
     <div v-else class="sync-chart-grid">
      <span class="muted sync-axis-title">{{tr("Delay, мс")}}</span>
      <div class="sync-y-axis" aria-hidden="true"><span v-for="tick in chart.ticks" :key="tick.value" :style="{top:tick.y+'%'}">{{tr(signed(tick.value))}}</span></div>
-     <div class="sync-plot" @pointermove="trackGraph" @pointerleave="activeGraphIndex=null">
+     <div ref="graphPlot" class="sync-plot" @pointermove="trackGraph" @pointerleave="activeGraphIndex=null;graphPointer=null">
       <svg viewBox="0 0 1000 200" preserveAspectRatio="none" aria-hidden="true">
        <line v-for="tick in chart.ticks" :key="tick.value" x1="0" x2="1000" :y1="tick.y*2" :y2="tick.y*2" stroke="var(--border)" stroke-dasharray="4 5"/>
        <line v-if="chart.zero>=0&&chart.zero<=100" x1="0" x2="1000" :y1="chart.zero*2" stroke-dasharray="6 4" :y2="chart.zero*2" stroke="var(--sync-blue)" stroke-width="2" vector-effect="non-scaling-stroke"/>
        <polyline :points="chart.points.filter(p=>!p.point.outlier).map(p=>p.x*10+','+p.y*2).join(' ')" fill="none" stroke="var(--accent)" stroke-width="2.5" vector-effect="non-scaling-stroke" stroke-linejoin="round"/>
       </svg>
       <div v-if="activeGraphPoint" class="sync-crosshair" :style="{left:activeGraphPoint.x+'%'}"/>
-      <button v-for="(p,i) in chart.points" :key="i" type="button" class="sync-dot" :class="{active:activeGraphIndex===i,outlier:p.point.outlier}" :style="{left:p.x+'%',top:p.y+'%'}" :aria-label="tr(time(p.point.time_ms)+' · '+signed(p.point.delay_ms)+' мс')" @focus="activeGraphIndex=i" @blur="activeGraphIndex=null" @click="activeGraphIndex=i"><span/></button>
-      <div v-if="activeGraphPoint" class="sync-chart-tooltip" role="tooltip" :style="{left:'clamp(113px, '+activeGraphPoint.x+'%, calc(100% - 113px))',top:activeGraphPoint.y<48?'8px':'auto',bottom:activeGraphPoint.y>=48?'8px':'auto'}">
+      <button v-for="(p,i) in chart.points" :key="i" type="button" class="sync-dot" :class="{active:activeGraphIndex===i,outlier:p.point.outlier}" :style="{left:p.x+'%',top:p.y+'%'}" :aria-label="tr(time(p.point.time_ms)+' · '+signed(p.point.delay_ms)+' мс')" @focus="focusGraph(i)" @blur="activeGraphIndex=null" @click="activeGraphIndex=i;graphPointer=$event.detail?{x:$event.clientX,y:$event.clientY}:null"><span/></button>
+      <div v-if="activeGraphPoint" ref="graphTip" class="sync-chart-tooltip" role="tooltip">
        <strong>{{tr(time(activeGraphPoint.point.time_ms))}}</strong>
        <span>{{tr("Сравниваемая")}} <b>{{tr(time(activeGraphPoint.point.time_ms-activeGraphPoint.point.delay_ms))}}</b></span>
        <span>Delay <b>{{tr(signed(activeGraphPoint.point.delay_ms))}} {{tr("мс")}}</b></span>
@@ -124,19 +136,20 @@ onBeforeUnmount(()=>clearTimeout(copyTimer));
     <div role="row" class="sync-table-head"><span role="columnheader">{{tr("Таймкод")}}</span><span role="columnheader">Delay</span><span role="columnheader">{{tr("Корреляция")}}</span><span role="columnheader">{{tr("Замер")}}</span></div>
     <div v-for="(p,i) in result.points" :key="i" role="row" class="sync-table-row"><span role="cell">{{tr(time(p.time_ms))}}</span><span role="cell">{{tr((p.accepted||p.outlier)?signed(p.delay_ms)+' мс':'—')}}</span><span role="cell">{{tr(percentScore(p.score))}}</span><span role="cell" :class="p.accepted?'sync-ok':'sync-warn'">{{tr(p.outlier?(reliable?'Выброс · перепроверен':'Подозрительный'):p.accepted?(p.waveform?'Форма волны':p.fine?'Уточнённый':'Грубый'):'Не подтверждён')}}</span></div>
    </div>
-   <div v-if="reliable" class="sync-transfer"><button class="secondary" :disabled="result.status==='drift'||transferDisabled" :title="tr(result.status==='drift'?'Сначала исправьте скорость: список задержек не меняет темп':'')" @click="emit('transfer',result.delay_ms!)"><FolderPlus :size="17"/> {{tr("Передать в список задержек")}}</button></div>
+   <div v-if="displayedDelay!==null" class="sync-transfer"><button class="secondary" :disabled="transferDisabled" :data-tooltip="tr(result.status==='drift'?'Сначала исправьте скорость: список задержек не меняет темп':!reliable?'Предварительную задержку нужно проверить перед применением.':'Передать в список задержек')" @click="emit('transfer',displayedDelay!)"><FolderPlus :size="17"/> {{tr("Передать в список задержек")}}</button><button v-if="result.status==='constant'||result.status==='uncertain'" class="secondary" :disabled="transferDisabled" :data-tooltip="tr('Передать в Subtitle Sync')" @click="emit('subtitle')"><Captions :size="17"/> {{tr('Передать в Subtitle Sync')}}</button><button v-if="result.status==='constant'||result.status==='uncertain'" class="secondary" :disabled="transferDisabled" :data-tooltip="tr('Передать в Chapter Sync')" @click="emit('chapter')"><Bookmark :size="17"/> {{tr('Передать в Chapter Sync')}}</button></div>
   </div>
  </section>
 </template>
 <style scoped>
-.sync-result .section-head{border-bottom:1px solid var(--border)}.sync-status{display:flex;align-items:center;gap:6px;font-size:12px}.sync-ok{color:var(--accent)}.sync-warn{color:var(--dub-c-e9bc75)}.sync-result-body{padding:20px;display:grid;gap:18px}.sync-hero{display:flex;align-items:center;justify-content:space-between;gap:16px;background:color-mix(in srgb,var(--accent) 8%,var(--panel));border:1px solid color-mix(in srgb,var(--accent) 20%,var(--border));padding:20px;border-radius:8px}.sync-hero strong{font-size:clamp(28px,4vw,48px);display:block;letter-spacing:-.04em;line-height:1.2;color:var(--accent);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}.sync-hero strong.sync-unknown{color:var(--dub-c-e9bc75);font-size:25px}.sync-hero strong small{font-size:19px;letter-spacing:0}.sync-hero p{margin:8px 0 0;color:var(--muted);font-size:13px}.sync-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}.sync-metrics>div{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:14px;display:grid;gap:7px;min-width:0}.sync-metrics span{display:flex;align-items:center;gap:6px;color:var(--muted);font-size:12px}.sync-metrics svg{color:var(--accent);flex-shrink:0}.sync-metrics strong{font-size:19px;overflow-wrap:anywhere}.sync-metrics small{font-size:11px;color:var(--muted)}.sync-note{border-left:3px solid var(--dub-c-e9bc75);padding:10px 12px;background:var(--surface);font-size:13px;border-radius:4px}.sync-duration{display:flex;justify-content:space-between;flex-wrap:wrap;gap:12px;color:var(--muted);font-variant-numeric:tabular-nums}.sync-duration b{color:var(--dub-c-e5e8ea)}.sync-graph{padding:14px;background:var(--surface);border:1px solid var(--border);border-radius:8px;display:grid;gap:8px}.sync-plot > svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}.sync-graph-axis{display:flex;justify-content:space-between;font-variant-numeric:tabular-nums}.sync-subtitle{display:flex;align-items:center;gap:8px;font-size:15px;margin:0}.sync-subtitle svg{color:var(--accent)}.sync-table{border:1px solid var(--border);border-radius:8px;overflow:hidden}.sync-table-head,.sync-table-row{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;align-items:center;text-align:center;padding:11px 10px;font-size:12px;font-variant-numeric:tabular-nums}.sync-table-head{background:var(--surface);font-weight:600;color:var(--muted)}.sync-table-row{border-top:1px solid var(--border)}.sync-table-row:hover{background:var(--surface)}.sync-table-row span{overflow-wrap:anywhere}.sync-command{display:grid;gap:9px}.sync-command-head{display:flex;justify-content:space-between;align-items:flex-end;gap:12px}.sync-command h3{margin:0;font-size:15px;flex-shrink:0}.sync-command-head :deep(.select-field){width:240px;min-width:0}.sync-command-head :deep(.select-trigger){height:42px;min-height:42px}.sync-command code{background:var(--surface);padding:12px;border:1px solid var(--border);border-radius:7px;white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;user-select:text}@media(max-width:1050px){.sync-result-body{padding:16px}.sync-metrics{gap:8px}.sync-metrics>div{padding:10px}}
+.sync-result .section-head{border-bottom:1px solid var(--border);flex-wrap:wrap}.sync-cache-label{display:inline-flex;align-items:center;gap:5px;white-space:nowrap}.sync-status{display:flex;align-items:center;gap:6px;font-size:12px}.sync-ok{color:var(--accent)}.sync-warn{color:var(--dub-c-e9bc75)}.sync-result-body{padding:20px;display:grid;gap:18px}.sync-hero{display:flex;align-items:center;justify-content:space-between;gap:16px;background:color-mix(in srgb,var(--accent) 8%,var(--panel));border:1px solid color-mix(in srgb,var(--accent) 20%,var(--border));padding:20px;border-radius:8px}.sync-hero strong{font-size:clamp(28px,4vw,48px);display:block;letter-spacing:-.04em;line-height:1.2;color:var(--accent);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}.sync-hero strong.sync-unknown{color:var(--dub-c-e9bc75);font-size:25px}.sync-hero strong small{font-size:19px;letter-spacing:0}.sync-hero p{margin:8px 0 0;color:var(--muted);font-size:13px}.sync-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}.sync-metrics>div{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:14px;display:grid;gap:7px;min-width:0}.sync-metrics span{display:flex;align-items:center;gap:6px;color:var(--muted);font-size:12px}.sync-metrics svg{color:var(--accent);flex-shrink:0}.sync-metrics strong{font-size:19px;overflow-wrap:anywhere}.sync-metrics small{font-size:11px;color:var(--muted)}.sync-duration{display:flex;justify-content:space-between;flex-wrap:wrap;gap:12px;color:var(--muted);font-variant-numeric:tabular-nums}.sync-duration b{color:var(--dub-c-e5e8ea)}.sync-graph{padding:14px;background:var(--surface);border:1px solid var(--border);border-radius:8px;display:grid;gap:8px}.sync-plot > svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}.sync-graph-axis{display:flex;justify-content:space-between;font-variant-numeric:tabular-nums}.sync-subtitle{display:flex;align-items:center;gap:8px;font-size:15px;margin:0}.sync-subtitle svg{color:var(--accent)}.sync-table{border:1px solid var(--border);border-radius:8px;overflow:hidden}.sync-table-head,.sync-table-row{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;align-items:center;text-align:center;padding:11px 10px;font-size:12px;font-variant-numeric:tabular-nums}.sync-table-head{background:var(--surface);font-weight:600;color:var(--muted)}.sync-table-row{border-top:1px solid var(--border)}.sync-table-row:hover{background:var(--surface)}.sync-table-row span{overflow-wrap:anywhere}.sync-command{display:grid;gap:9px}.sync-command-head{display:flex;justify-content:space-between;align-items:flex-end;gap:12px}.sync-command h3{margin:0;font-size:15px;flex-shrink:0}.sync-command-head :deep(.select-field){width:240px;min-width:0}.sync-command-head :deep(.select-trigger){height:42px;min-height:42px}.sync-command code{background:var(--surface);padding:12px;border:1px solid var(--border);border-radius:7px;white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;user-select:text}@media(max-width:1050px){.sync-result-body{padding:16px}.sync-metrics{gap:8px}.sync-metrics>div{padding:10px}}
 .sync-command-head button,.sync-hero button{height:42px}
+.sync-transfer{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
 .sync-chart-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;font-size:13px}
 .sync-chart-grid{display:grid;grid-template-columns:78px minmax(0,1fr);grid-template-rows:auto 200px auto;gap:8px 12px;padding:4px 12px 0 0}
 .sync-axis-title{grid-column:1/-1;font-size:12px}.sync-y-axis{position:relative;font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums}.sync-y-axis span{position:absolute;right:0;transform:translateY(-50%)}
 .sync-plot{position:relative;min-width:0;touch-action:pan-y;cursor:crosshair}.sync-graph-axis{grid-column:2;font-size:11px}.sync-chart-foot{font-size:11px;text-align:center}
 .sync-dot{position:absolute;z-index:1;transform:translate(-50%,-50%);width:26px;height:26px;min-width:0;padding:0;border:0;background:transparent;display:grid;place-items:center;cursor:pointer;box-shadow:none}.sync-dot:hover,.sync-dot:active,.sync-dot.active{transform:translate(-50%,-50%);background:transparent;box-shadow:none}.sync-dot span{width:9px;height:9px;border-radius:50%;background:var(--accent);transition:scale .15s}.sync-dot.active span,.sync-dot:focus-visible span{scale:1.55}.sync-crosshair{position:absolute;inset-block:0;border-left:1px dashed var(--muted);pointer-events:none}
-.sync-chart-tooltip{position:absolute;z-index:2;transform:translateX(-50%);width:200px;display:grid;gap:5px;padding:10px 12px;background:var(--panel);border:1px solid var(--border);border-radius:8px;box-shadow:0 6px 18px #0003;pointer-events:none;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}.sync-chart-tooltip strong,.sync-chart-tooltip b{color:var(--accent)}.sync-chart-tooltip span{display:flex;justify-content:space-between;gap:8px}.sync-chart-tooltip small{font-size:11px}
+.sync-chart-tooltip{position:absolute;z-index:2;width:200px;display:grid;gap:5px;padding:10px 12px;background:var(--panel);border:1px solid var(--border);border-radius:8px;box-shadow:0 6px 18px #0003;pointer-events:none;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}.sync-chart-tooltip strong,.sync-chart-tooltip b{color:var(--accent)}.sync-chart-tooltip span{display:flex;justify-content:space-between;gap:8px}.sync-chart-tooltip small{font-size:11px}
 .sync-command-label{font-size:13px;color:var(--muted)}.sync-command-head :deep(.app-select){height:42px}.sync-command-actions{display:flex;align-items:center;justify-content:flex-end;gap:10px;margin-left:auto;max-width:100%;flex-shrink:0}.sync-command-actions button{white-space:nowrap}
 @media(max-width:1050px){.sync-chart-grid{grid-template-columns:62px minmax(0,1fr)}.sync-command-head{flex-wrap:wrap}.sync-command-label{font-size:12px}.sync-chart-heading{font-size:12px}}
 

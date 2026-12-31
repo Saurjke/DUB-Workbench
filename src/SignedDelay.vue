@@ -26,6 +26,6 @@ function setMagnitude(event:Event){
    <button type="button" :class="negative?'primary':'secondary'" :aria-pressed="negative" :data-tooltip="tr(edit?'Вырезать':'Убрать')" :aria-label="tr(edit?'Вырезать':'Убрать')" @click="setDirection(true)"><Minus :size="19"/></button>
   </div></div>
   <label class="delay-value"><span>{{tr("Задержка / Ускорение, мс")}}</span><div class="signed-input"><span class="delay-sign" :class="{negative}" aria-hidden="true"><Minus v-if="negative" :size="17" :stroke-width="2.5"/><Plus v-else :size="17" :stroke-width="2.5"/></span><input type="number" placeholder="0" min="0" max="3600000" step="1" :value="magnitude" @input="setMagnitude" :aria-label="tr('Величина задержки в миллисекундах')"/></div></label>
-  <small v-if="!compact">{{tr(sync?(negative?'Сместить таймкоды дорожки назад.':'Сместить таймкоды дорожки вперёд.'):edit?(negative?'Вырезать фрагмент в указанной позиции.':'Вставить время в указанной позиции.'):(negative?'Убрать время в начале аудио.':'Добавить время в начале аудио.'))}}</small>
+  <div v-if="!compact" class="form-informer">{{tr(sync?(negative?'Сместить таймкоды дорожки назад.':'Сместить таймкоды дорожки вперёд.'):edit?(negative?'Вырезать фрагмент в указанной позиции.':'Вставить время в указанной позиции.'):(negative?'Убрать время в начале аудио.':'Добавить время в начале аудио.'))}}</div>
  </div>
 </template>

@@ -33,7 +33,27 @@ function panels(target:HTMLElement):HTMLElement[]{
  )];
 }
 
-export function changeWithMotion(change:()=>void,target=document.querySelector<HTMLElement>('.shell>main')){
+// The page is made of fragment roots and layout wrappers. Animate independent
+// visible blocks, not nested controls or entire wrappers at the same time.
+function pagePanels(target:HTMLElement):HTMLElement[]{
+ const content=target.querySelector<HTMLElement>('.content');
+ if(!content)return [];
+ const groups='.mux-fields,.sync-tab-content,.history-timeline,.subtitle-tab-content';
+ const result:HTMLElement[]=[];
+ function collect(parent:HTMLElement){
+  for(const child of Array.from(parent.children)){
+   if(!(child instanceof HTMLElement)||child.matches('dialog,script,style,[hidden]'))continue;
+   const style=getComputedStyle(child);
+   if(style.display==='none'||style.visibility==='hidden')continue;
+   if(child.matches(groups)||style.display==='contents')collect(child);
+   else result.push(child);
+  }
+ }
+ collect(content);
+ return result;
+}
+
+export function changeWithMotion(change:()=>void,target=document.querySelector<HTMLElement>('.shell>main'),pageEntry=false){
  const token=cancelTabMotion();
  // Commit immediately, including when motion is disabled or fails.
  change();
@@ -41,13 +61,19 @@ export function changeWithMotion(change:()=>void,target=document.querySelector<H
  if(!target||mode==='off'||(mode==='system'&&matchMedia('(prefers-reduced-motion: reduce)').matches))return;
  void nextTick().then(()=>{
   if(!isCurrentNavigation(token)||!target.isConnected)return;
-  // Only animate content, never sidebar, tab bars, overlays, or their hitboxes.
+  // Animate page content only; never the persistent sidebar or overlays.
+  if(pageEntry&&target.matches('.shell>main'))target.scrollTo({top:0});
   // No transform, snapshot, layout animation, or blocking pointer layer.
-  for(const panel of panels(target)){
-   const rect=panel.getBoundingClientRect();
-   if(!rect.width||!rect.height||rect.bottom<=0||rect.top>=innerHeight)continue;
+  const candidates=pageEntry&&!target.matches('.mux-settings-dialog')?pagePanels(target):panels(target);
+  const targets=candidates.map(panel=>({panel,rect:panel.getBoundingClientRect()}))
+   .filter(({rect})=>rect.width>0&&rect.height>0&&rect.bottom>0&&rect.top<innerHeight)
+   .sort((a,b)=>a.rect.top-b.rect.top);
+  let groupIndex=-1,lastTop=-Infinity;
+  for(const {panel,rect} of targets){
+   if(rect.top-lastTop>4){groupIndex++;lastTop=rect.top;}
+   const delay=pageEntry?Math.min(groupIndex*46,184):0;
    try{
-    const animation=panel.animate([{opacity:.78},{opacity:1}],{duration:260,easing:'cubic-bezier(.2,.65,.25,1)'});
+    const animation=panel.animate([{opacity:pageEntry ? .13 : .78},{opacity:1}],{duration:260,delay,fill:'backwards',easing:'cubic-bezier(.2,.65,.25,1)'});
     active.add(animation);
     // An interaction inside a fading panel removes its temporary
     // opacity stacking context before a dropdown or dialog can open.

@@ -1,0 +1,13 @@
+<?xml version="1.0"?>
+<!-- <!DOCTYPE Tags SYSTEM "matroskatags.dtd"> -->
+<Tags>
+  <Tag>
+    <Targets>
+      <TargetTypeValue>50</TargetTypeValue> <!-- 50 = Video track -->
+    </Targets>
+    <Simple>
+      <Name>Encoding settings</Name>
+      <String>HEVC_NVENC / cq=15 / preset=p7 / profile=main10 / level=5 / tier=high / pix_fmt=p010le / rc=vbr / bufsize=20M / tune=hq / bf=4 / b_ref_mode=1 / nonref_p=1 / rc-lookahead=25 / spatial-aq=1 / aq-strength=6 / temporal-aq=1 / qmin=1 / qmax=99 / no-scenecut=0</String>
+    </Simple>
+  </Tag>
+</Tags>

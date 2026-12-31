@@ -2,7 +2,14 @@
 setlocal
 cd /d "%~dp0"
 set "PATH=%USERPROFILE%\.cargo\bin;%PATH%"
-echo DUB Workbench v0.3.30 - Windows x64 build
+set "VERSION="
+for /f "usebackq delims=" %%V in (`powershell.exe -NoProfile -NonInteractive -Command "$v=(ConvertFrom-Json -InputObject (Get-Content -Raw 'src-tauri/tauri.conf.json')).version; if($v -match '^\d+\.\d+\.\d+$'){ $v }"`) do set "VERSION=%%V"
+if not defined VERSION (
+  echo ERROR: Unable to read version from src-tauri/tauri.conf.json.
+  goto failed
+)
+set "RELEASE_DIR=release-v%VERSION%"
+echo DUB Workbench v%VERSION% - Windows x64 build
 
 where cargo.exe >nul 2>&1 || (echo ERROR: Rust/Cargo not found. & goto failed)
 
@@ -38,11 +45,11 @@ if errorlevel 1 (
   goto failed
 )
 popd
-if not exist "release-v0.3.30" mkdir "release-v0.3.30"
-copy /Y "src-tauri\target\x86_64-pc-windows-msvc\release\dub-workbench.exe" "release-v0.3.30\dub-workbench.exe" >nul
+if not exist "%RELEASE_DIR%" mkdir "%RELEASE_DIR%"
+copy /Y "src-tauri\target\x86_64-pc-windows-msvc\release\dub-workbench.exe" "%RELEASE_DIR%\dub-workbench.exe" >nul
 if errorlevel 1 goto failed
 echo.
-echo SUCCESS: "%CD%\release-v0.3.30\dub-workbench.exe"
+echo SUCCESS: "%CD%\%RELEASE_DIR%\dub-workbench.exe"
 pause
 exit /b 0
 

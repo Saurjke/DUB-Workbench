@@ -2,8 +2,9 @@
 import {t as tr} from './i18n';
 
 import {ref} from 'vue';
+import {pageAvailability,toolList} from './toolAvailability';
 import {invoke} from '@tauri-apps/api/core';
-import {Clock, Wrench, Gauge, Tags, Pencil, ListMusic, ArrowLeftRight, Film, ArrowUpRight, ArrowRight, AudioLines, Music, Layers, Settings, CheckCircle2, AlertCircle, Activity} from 'lucide-vue-next';
+import {Clock, Wrench, Gauge, Tags, ListMusic, ArrowLeftRight, Film, ArrowUpRight, ArrowRight, AudioLines, Music, Layers, Settings, CheckCircle2, AlertCircle, Activity,Captions,Bookmark} from 'lucide-vue-next';
 defineProps<{toolStatus:string[];ready:boolean}>();
 const emit=defineEmits<{navigate:[string]}>();
 const shortcuts=[
@@ -11,11 +12,12 @@ const shortcuts=[
  {id:'delayExtra',title:'Другие операции',description:'Сдвинуть аудио вручную, вставить или вырезать фрагмент.',icon:Wrench},
  {id:'fps',title:'FPS аудио',description:'Подогнать длительность дорожки к частоте кадров видео.',icon:Gauge},
  {id:'metadata',title:'Метаданные',description:'Изменить или удалить метаданные контейнера.',icon:Tags},
- {id:'rename',title:'Переименование',description:'Пакетно изменить названия дорожек.',icon:Pencil},
- {id:'tracks',title:'Звуковые дорожки',description:'Управлять порядком, флагами и добавлением аудио.',icon:ListMusic},
+ {id:'tracks',title:'Звуковые дорожки',description:'Управлять порядком и флагами, добавлять и удалять аудио.',icon:ListMusic},
  {id:'convert',title:'Кодирование аудио',description:'Преобразовать аудио или контейнер, настроить QAAC.',icon:ArrowLeftRight},
  {id:'encode',title:'Кодирование видео',description:'Кодировать видео с NVENC, CPU или Vulkan.',icon:Film},
  {id:'sync',title:'Audio Sync',description:'Найти задержку между оригиналом и озвучкой, проверить скорость и различия монтажа.',icon:Activity},
+ {id:'subtitle',title:'Subtitle Sync',description:'Сдвиг тайминга субтитров по сериям.',icon:Captions},
+ {id:'chapter',title:'Chapter Sync',description:'Сдвиг тайминга XML-глав по сериям.',icon:Bookmark},
  {id:'mux',title:'MKV Merge',description:'Объединить видео, звук, субтитры, главы и вложения.',icon:Layers},
 ];
 const utilities=[
@@ -44,9 +46,9 @@ async function guide(key:string){
  <section class="home-section">
   <h2>{{tr("Что нужно сделать?")}}</h2>
   <div class="shortcut-grid">
-   <button v-for="item in shortcuts" :key="item.id" class="shortcut panel" :aria-label="tr('Открыть: '+item.title)" @click="emit('navigate',item.id)">
+   <button v-for="item in shortcuts" :key="item.id" class="shortcut panel" :class="{'shortcut-limited':ready&&pageAvailability(item.id,toolStatus).missing.length}" :aria-label="tr('Открыть: '+item.title)" @click="emit('navigate',item.id)">
     <span class="shortcut-icon"><component :is="item.icon" :size="22"/></span><ArrowRight class="shortcut-arrow" :size="17"/>
-    <strong>{{tr(item.title)}}</strong><span class="shortcut-description">{{tr(item.description)}}</span>
+    <strong>{{tr(item.title)}}</strong><span class="shortcut-description">{{tr(item.description)}}</span><span v-if="ready&&pageAvailability(item.id,toolStatus).missing.length" class="shortcut-warning" :data-tooltip="tr('Установите утилиты или проверьте пути в настройках:')+' '+toolList(pageAvailability(item.id,toolStatus).missing)"><AlertCircle :size="14"/> <span>{{tr(pageAvailability(item.id,toolStatus).blocked?'Недоступно':'Частично доступно')}} · {{toolList(pageAvailability(item.id,toolStatus).missing)}}</span></span>
    </button>
   </div>
  </section>

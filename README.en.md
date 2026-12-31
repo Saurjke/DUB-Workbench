@@ -5,7 +5,7 @@
 <p align="center"><a href="README.md">Русский</a> · English</p>
 <p align="center"><b>Audio dubs, subtitles, chapters and MKV assembly — in one place.</b></p>
 <p align="center">
-  <img src="https://img.shields.io/badge/development-v0.3.52-51cbb1?style=flat-square" alt="Development v0.3.52">
+  <a href="https://github.com/Saurjke/DUB-Workbench/releases"><img src="https://img.shields.io/badge/release-v0.3.64-51cbb1?style=flat-square" alt="Release v0.3.64"></a>
   <img src="https://img.shields.io/badge/Windows-x64-68a9da?style=flat-square" alt="Windows x64">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-51cbb1?style=flat-square&logo=opensourceinitiative&logoColor=white" alt="License: MIT"></a>
   <img src="https://img.shields.io/badge/Rust-Tauri_2-f4c478?style=flat-square" alt="Rust and Tauri 2">
@@ -17,7 +17,7 @@ DUB Workbench is a desktop companion for building a personal media library from 
 
 It works with local files without uploading them to a server, using familiar tools: FFmpeg, eac3to, QAAC and MKVToolNix.
 
-> The documentation and screenshots show the **v0.3.52** development version. The source in the main branch is still v0.3.31; the newer features are documented separately from the published build.
+> **v0.3.64 — first public source release.** [Download source code](https://github.com/Saurjke/DUB-Workbench/releases/tag/v0.3.64) · [Build instructions](#build-and-run). No prebuilt EXE is included.
 
 ## What you can do
 
@@ -29,7 +29,7 @@ It works with local files without uploading them to a server, using familiar too
 | **Batch Delay** | Apply audio offsets from folder names such as `-990`, create folders from a delay list, or enter an offset manually. |
 | **MKV Merge** | Combine video, multiple dubs, subtitles, chapters and fonts without re-encoding. |
 | **Audio FPS** | Change audio speed to match releases with different frame rates. |
-| **Audio and video encoding** | Convert formats and choose quality settings, encoders and presets. |
+| **Audio and video encoding** | Separate codec, encoder and container selection; Smart, manual and custom presets. Copy changes the container without re-encoding. |
 | **Audio tracks** | Change track order, language, name and flags, or add an external track. |
 | **Metadata, renaming and other operations** | Batch-edit file properties and names, cut or insert segments, collect outputs and remove unwanted audio tracks. |
 
@@ -90,11 +90,51 @@ Muxing does not re-encode or remove the originals.
 
 ## Encoding and other operations
 
+### Audio encoding
+
+Choose a codec, encoder and output extension separately. Only compatible combinations are offered.
+
+| Codec | Encoder | Output |
+| --- | --- | --- |
+| LC-AAC | QAAC | M4A, AAC (ADTS), CAF |
+| LC-AAC | FFmpeg | M4A, AAC (ADTS) |
+| HE-AAC | QAAC | M4A, AAC (ADTS), CAF |
+| ALAC | QAAC | M4A, CAF |
+| AC3 | FFmpeg | AC3 |
+| Copy | MKVToolNix / FFmpeg | MKV, MKA / MP4, M4A, AAC (compatible streams) |
+
+![Audio encoding — codec, encoder and container](docs/assets/audio-encoding.png)
+
+Smart presets, manual bitrate and quality settings, sample rate and custom parameters depend on the selected encoder. Save and reuse custom presets and validate allowed arguments before running. Argument validation is not a test encode. M4A is recommended for ALAC: the tested FFmpeg build truncated the final samples when decoding CAF.
+
+<details>
+<summary>Custom presets</summary>
+
+![QAAC custom parameters](docs/assets/audio-encoding-custom.png)
+
+</details>
+
+### Video encoding
+
 Video encoding features FFmpeg presets, including NVIDIA NVENC, CPU (libx264/libx265) and Vulkan Video when supported by the hardware, driver and FFmpeg build. Test a custom preset on a short clip before committing to a lengthy job.
 
 ![Video encoding](docs/assets/video-encoding.png)
 
-Audio tools support conversion, FPS adjustment, quality settings for QAAC, MP3 and OGG, and additional eac3to/FFmpeg options where supported. BAT export is available in applicable sections.
+Audio tools support conversion, FPS adjustment, quality settings for QAAC, MP3 and OGG, and additional eac3to/FFmpeg options where supported. Download standalone BAT files for the relevant operations (18 consolidated scripts). They use Windows PowerShell and external tools, with interactive settings. All 44 originals are preserved in docs/original-bat. See [BAT audit](BAT-AUDIT-v0.3.54.md) for limitations.
+
+**MKV Merge:** refreshing the file list validates file changes and reuses identification within the session. Track rename and default flag operations edit source metadata through mkvpropedit by default, verified with mkvmerge. Uncheck direct editing for a safe copy.
+
+
+### Metadata and audio tracks
+
+Inspect track information before entering parameters. The track dialog displays mkvmerge IDs (starting at zero); required fields prevent execution when empty but do not hide files. Completed jobs are retained when parameters change within the queue.
+
+![Track renaming](docs/assets/metadata-rename.png)
+
+![Default flags](docs/assets/audio-default-flags.png)
+
+**Dolby Audio:** DialNorm metadata preservation, decode attenuation and DRC are independent settings. Disabling DialNorm preservation and decode attenuation prevents the corresponding correction but does not guarantee equal loudness across tracks. FFmpeg conversion requires its accompanying FFprobe. Stream copying does not modify metadata.
+
 
 ## Getting started
 
@@ -148,7 +188,7 @@ Read the full [CHANGELOG.md](CHANGELOG.md) and [Audio Sync notes](AUDIO-SYNC.md)
 
 The project is developed iteratively around real media-library workflows. Found a bug? Open an [issue](https://github.com/Saurjke/DUB-Workbench/issues) with the version, file format, steps to reproduce and the error message. Do not share personal data or media without authorization.
 
-Screenshots are captured from the v0.3.52 interface using fictional filenames and simulated results to demonstrate the workflows, not real analysis measurements.
+Screenshots are captured from the v0.3.64 interface using fictional filenames and simulated results to demonstrate the workflows, not real analysis measurements.
 
 ## License and credits
 

@@ -1,7 +1,7 @@
 //! Offline alignment of two decoded audio tracks. Positive correction delays the target.
 use crate::engine;
 use regex::Regex;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{
     io::{BufReader, Read},
     path::Path,
@@ -191,7 +191,7 @@ fn decode_feature(
     Ok(Envelope::new(data))
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Point {
     time_ms: i64,
     delay_ms: i64,
@@ -203,15 +203,17 @@ pub(crate) struct Point {
     previous_delay_ms: Option<i64>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct ResultReport {
-    status: &'static str,
+    #[serde(default)]
+    pub(crate) cached: bool,
+    status: String,
     delay_ms: Option<i64>,
     provisional_delay_ms: Option<i64>,
     stereo_recovery: bool,
     before_delay_ms: Option<i64>,
     tempo: Option<f64>,
-    fps: Option<&'static str>,
+    fps: Option<String>,
     score: f64,
     precision_ms: Option<u32>,
     spread_ms: Option<i64>,
@@ -1030,7 +1032,8 @@ fn finish_report(
     target_ms: usize,
 ) -> ResultReport {
     let mut result = ResultReport {
-        status: "uncertain",
+        cached: false,
+        status: "uncertain".into(),
         delay_ms: None,
         provisional_delay_ms: None,
         stereo_recovery: false,
@@ -1101,7 +1104,7 @@ fn finish_report(
                 };
                 (x / step as f64).round() as i64 * step
             };
-            result.status = if f.ratio == 1. { "constant" } else { "drift" };
+            result.status = (if f.ratio == 1. { "constant" } else { "drift" }).into();
             result.delay_ms = Some(
                 if f.ratio == 1.0 && enough && result.points.iter().any(|p| p.outlier) {
                     correction.round() as i64
@@ -1126,14 +1129,14 @@ fn finish_report(
                     .iter()
                     .skip(1)
                     .find(|(ratio, _)| (f.ratio - ratio).abs() <= tolerance)
-                    .map(|(_, label)| *label);
+                    .map(|(_, label)| (*label).to_owned());
             } else {
                 result.linearity = None;
             }
         }
     }
     if result.delay_ms.is_none() && conflicting_measurements(&result.points) {
-        result.status = "variable";
+        result.status = "variable".into();
     }
     result
 }
@@ -1331,7 +1334,7 @@ fn confirm_waveform(
     r.delay_ms = None;
     r.before_delay_ms = None;
     r.tempo = None;
-    r.status = "uncertain";
+    r.status = "uncertain".into();
     Ok(r)
 }
 pub(crate) fn run(

@@ -1,0 +1,33 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import ts from 'typescript';
+const source=fs.readFileSync(new URL('../src/setupState.ts',import.meta.url),'utf8');
+const compiled=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
+const {shouldOfferSetup,setupKey,cloneSetup,checkMatches,toolNames}=await import('data:text/javascript;base64,'+Buffer.from(compiled).toString('base64'));
+function storage(initial={}){const values=new Map(Object.entries(initial));return {getItem:k=>values.get(k)??null,setItem:(k,v)=>values.set(k,v)};}
+const fresh=storage();
+assert.equal(shouldOfferSetup(fresh),true);
+assert.equal(fresh.getItem(setupKey),'pending');
+// App initializes theme preferences after the first run is detected.
+fresh.setItem('dub-appearance','dark');
+assert.equal(shouldOfferSetup(fresh),true);
+fresh.setItem(setupKey,'dismissed');assert.equal(shouldOfferSetup(fresh),false);
+fresh.setItem(setupKey,'complete');assert.equal(shouldOfferSetup(fresh),false);
+const legacy=storage({'dub-theme-dark':'blue','dub-appearance':'light'});
+assert.equal(shouldOfferSetup(legacy),false);assert.equal(legacy.getItem(setupKey),'existing');
+assert.equal(legacy.getItem('dub-theme-dark'),'blue');
+const initial={settings:{tools:Object.fromEntries(toolNames.map(k=>[k,'D:/'+k+'.exe'])),qaac_quality:91,eac3to_normalize:true,eac3to_true_peak:-2},appearance:'dark',locale:'ru',motion:'on',accent:'mint',expert:true};
+const before=JSON.stringify(initial);
+const draft=cloneSetup(initial);
+draft.settings.tools.ffmpeg='X:/missing.exe';
+draft.settings.qaac_quality=70;
+draft.appearance='light';draft.locale='en';draft.accent='amber';draft.expert=false;
+assert.equal(JSON.stringify(initial),before);
+const paths=toolNames.map(k=>initial.settings.tools[k]);
+assert.equal(checkMatches(paths,initial.settings),true);
+assert.equal(checkMatches(paths,draft.settings),false);
+assert.equal(checkMatches([],initial.settings),false);
+assert.equal(cloneSetup(draft).settings.eac3to_true_peak,-2);
+assert.equal(cloneSetup(initial).settings.eac3to_normalize,true);
+assert.deepEqual(cloneSetup(initial),initial);
+console.log('PASS: new/returning users, dismissal, completion, isolated draft, unchanged advanced values, stale path checks');

@@ -10,7 +10,7 @@ REQUIRED = {
     "src/App.vue", "src/AudioSyncPane.vue", "src/AudioSyncBatch.vue", "src/AudioSyncResult.vue", "src/PreferenceSwitch.vue", "scripts/test-settings-switch.py", "src/audioSyncTypes.ts", "src/syncMatching.ts", "scripts/test-sync-batch.py", "src/HistoryPane.vue", "CHANGELOG.md", "src-tauri/src/audio_sync.rs",
     "src-tauri/Cargo.toml", "src-tauri/Cargo.lock", "src-tauri/tauri.conf.json",
     "package.json", "package-lock.json", "tsconfig.json", "vite.config.ts",
-    "build-windows.cmd", "dist/index.html",
+    "build-windows.cmd", "dist/index.html", "src-tauri/src/chapter_sync.rs", "src/SubtitleSyncPane.vue", "scripts/test-chapter-sync.py",
 }
 
 def files():

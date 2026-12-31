@@ -10,12 +10,17 @@ export const themes = [
  {id:'slate',name:'Серебристый',color:'#b1c3d6',light:'#526b85'}
 ] as const;
 function mode():Appearance{return document.documentElement.dataset.appearance==='light'?'light':'dark'}
-export function setTheme(id:string) {
- const theme=themes.find(t=>t.id===id)??themes[0],appearance=mode();
+export function previewTheme(appearance:Appearance,id:string){
+ const theme=themes.find(t=>t.id===id)??themes[0];
+ document.documentElement.dataset.appearance=appearance;
  document.documentElement.style.setProperty('--accent',appearance==='light'?theme.light:theme.color);
  document.documentElement.style.setProperty('--accent-text',appearance==='light'?'#fff':'#10191b');
- try{localStorage.setItem('dub-theme-'+appearance,theme.id);if(appearance==='dark')localStorage.setItem('dub-theme',theme.id)}catch{}
  return theme.id;
+}
+export function setTheme(id:string){
+ const appearance=mode(),validId=previewTheme(appearance,id);
+ try{localStorage.setItem('dub-theme-'+appearance,validId);if(appearance==='dark')localStorage.setItem('dub-theme',validId)}catch{}
+ return validId;
 }
 export function initialTheme(){try{return setTheme(localStorage.getItem('dub-theme-'+mode())??(mode()==='dark'?localStorage.getItem('dub-theme'):null)??'mint')}catch{return setTheme('mint')}}
 export function setAppearance(value:Appearance){document.documentElement.dataset.appearance=value;try{localStorage.setItem('dub-appearance',value)}catch{}initialTheme();return value}

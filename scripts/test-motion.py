@@ -123,7 +123,7 @@ try:
             expect(page.locator(selector)).to_have_count(count)
             burst(selector,list(range(count))*8,role=False)
         # All sidebar destinations, both hot and cold, including home.
-        names=["Главная","Пакетная задержка","Другие операции","FPS аудио","Метаданные","Переименование","Звуковые дорожки","Кодирование аудио","Кодирование видео","MKV Merge","Настройки"]
+        names=["Главная","Пакетная задержка","Другие операции","FPS аудио","Метаданные","Звуковые дорожки","Кодирование аудио","Кодирование видео","MKV Merge","Настройки"]
         for name in names*4:nav_to(name)
         page.set_viewport_size({"width":930,"height":850})
         page.evaluate("()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))")

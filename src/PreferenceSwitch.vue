@@ -30,7 +30,7 @@ const descriptionId=useId();
 .preference-switch:hover:not(:disabled) .switch-track{border-color:var(--accent)}
 .preference-switch:focus{outline:none;box-shadow:none}
 .preference-switch:focus-visible .switch-track{outline:2px solid var(--accent);outline-offset:3px}
-.preference-switch:disabled{cursor:not-allowed;opacity:.5}
-.preference-switch-row.disabled .switch-copy{opacity:.6}
+.preference-switch:disabled{cursor:not-allowed;opacity:var(--disabled-opacity)}
+.preference-switch-row.disabled .switch-copy{opacity:var(--disabled-opacity)}
 @media(prefers-reduced-motion:reduce){.switch-track,.switch-thumb{transition:none}}
 </style>

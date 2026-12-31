@@ -138,7 +138,7 @@ pub(crate) fn single(
     }
     status.map(|_| ())
 }
-fn ffmpeg_input(c: &mut Command, task: &Task) {
+fn ffmpeg_input(c: &mut Command, task: &Task, settings: &Settings, cwd: &Path, log: &Log) -> Result<(), String> {
     c.args([
         "-hide_banner",
         "-nostdin",
@@ -147,6 +147,7 @@ fn ffmpeg_input(c: &mut Command, task: &Task) {
         "-stats",
         "-n",
     ]);
+    ffmpeg_dolby_input(c, settings, cwd, &task.input, task.output.extension().is_some_and(|e| e.eq_ignore_ascii_case("mka")), log)?;
     c.arg("-i")
         .arg(&task.input)
         .args(["-map", if task.output.extension().is_some_and(|e| e.eq_ignore_ascii_case("mka")) {"0:a"} else {"0:a:0"}, "-vn", "-sn", "-dn"]);
@@ -161,6 +162,7 @@ fn ffmpeg_input(c: &mut Command, task: &Task) {
             &format!("atrim=start={seconds}.{fraction:03},asetpts=PTS-STARTPTS"),
         ]);
     }
+    Ok(())
 }
 // ADTS LC packet delay: retain every original compressed frame, trimming or
 // prefixing only complete frames. Reject unsupported profiles/configurations.
@@ -263,7 +265,7 @@ fn mp3_frame(r:&mut (impl Read+Seek),end:u64)->Result<Option<Mp3Frame>,String>{
     let metadata=marker==Some(b"Xing")||marker==Some(b"Info")||bytes.get(36..40)==Some(b"VBRI");
     Ok(Some(Mp3Frame{config:Mp3Config{rate,channels,samples:if version==3{1152}else{576}},bitrate,independent,metadata,bytes}))
 }
-fn raw_mp3_delay(task:&Task,temp:&Path,s:&Settings,cancel:&AtomicBool,log:&Log)->Result<(),String>{
+fn raw_mp3_strict_delay(task:&Task,temp:&Path,s:&Settings,cancel:&AtomicBool,log:&Log)->Result<(),String>{
     let cwd=temp.parent().ok_or("MP3: no output folder")?;
     let mut input=io::BufReader::new(fs::File::open(&task.input).map_err(|e|e.to_string())?);
     let end=mp3_bounds(&mut input)?;
@@ -293,7 +295,7 @@ fn raw_mp3_delay(task:&Task,temp:&Path,s:&Settings,cancel:&AtomicBool,log:&Log)-
     while let Some(f)=next{
         if cancel.load(Ordering::Relaxed){return Err("Отменено".into());}
         if f.config!=config||f.metadata{return Err("MP3: changing parameters or unexpected metadata".into());}
-        if n>=skip&&written==0&&task.delay<0&&skip>0&&(n-skip) as f64*frame_ms>100.0{return Err("MP3: no independent frame within 100 ms of requested cut; choose re-encoding".into());}
+        if n>=skip&&written==0&&task.delay<0&&skip>0&&(n-skip) as f64*frame_ms>100.0{return Err("MP3: no independent frame within 100 ms of requested cut".into());}
         if n>=skip&&(written>0||task.delay>=0||skip==0||f.independent){
             if written==0{actual=n;}
             out.write_all(&f.bytes).map_err(|e|e.to_string())?;written+=1;
@@ -303,6 +305,33 @@ fn raw_mp3_delay(task:&Task,temp:&Path,s:&Settings,cancel:&AtomicBool,log:&Log)-
     if written==0{return Err("MP3: no audio remains after requested cut".into());}
     log(format!("MP3: actual packet shift {:+.3} ms; source audio frames copied, seek/gapless metadata omitted",if task.delay<0{-(actual as f64)*frame_ms}else{frames as f64*frame_ms}),false);
     out.flush().map_err(|e|e.to_string())
+}
+fn raw_mp3_delay(task:&Task,temp:&Path,s:&Settings,cancel:&AtomicBool,log:&Log)->Result<(),String>{
+    match raw_mp3_strict_delay(task,temp,s,cancel,log) {
+        Ok(()) => Ok(()),
+        Err(reason) if task.delay < 0 && !cancel.load(Ordering::Relaxed) &&
+            (reason.starts_with("MP3: no independent frame") ||
+             reason.starts_with("MP3: invalid frame length") ||
+             reason.starts_with("MP3: expected MPEG Layer III frames") ||
+             reason.starts_with("MP3: changing parameters or unexpected metadata") ||
+             reason.starts_with("MP3: incomplete frame")) => {
+            // The strict reader may reject common bit-reservoir boundaries or
+            // metadata it cannot parse. FFmpeg stream copy follows the supplied
+            // BAT's negative-delay recipe; never re-encode or overwrite sources.
+            log(format!("MP3: {reason}; FFmpeg stream copy fallback (possible brief decoder artifact at the cut)"),false);
+            if temp.exists(){fs::remove_file(temp).map_err(|e|e.to_string())?;}
+            let cwd=temp.parent().ok_or("MP3: no output folder")?;
+            let ms=task.delay.unsigned_abs();
+            let offset=format!("{}.{:03}",ms/1000,ms%1000);
+            let mut c=cmd(&s.tools.ffmpeg,cwd)?;
+            c.args(["-hide_banner","-nostdin","-loglevel","warning","-n","-ss",&offset,"-i"])
+                .arg(&task.input)
+                .args(["-map","0:a:0","-vn","-sn","-dn","-c:a","copy","-abort_on","empty_output"])
+                .arg(temp);
+            single(c,"FFmpeg MP3 stream copy",cancel,log)
+        }
+        Err(reason)=>Err(reason)
+    }
 }
 pub(crate) fn eac_path(c: &mut Command, path: &Path) {
     // eac3to treats unquoted plus as file concatenation, even inside filenames.
@@ -354,12 +383,20 @@ fn eac_audio_flags(settings: &Settings, input_ext: &str, output_ext: &str) -> (V
     (flags, minimum)
 }
 
-pub(crate) fn eac_audio_options(c: &mut Command, settings: &Settings, input: &Path, output: &Path) -> Result<(), String> {
+pub(crate) fn eac_audio_options(c: &mut Command, settings: &Settings, input: &Path, output: &Path, log: &Log) -> Result<(), String> {
     let input_ext = input.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     let output_ext = output.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-    let (flags, minimum) = eac_audio_flags(settings, &input_ext, &output_ext);
+    // ffprobe is optional for standalone eac3to operations. A container or WAV
+    // can contain Dolby audio despite its extension.
+    let detected = probe_audio_streams(settings, output.parent().ok_or("Некорректный выходной путь")?, input)
+        .ok().and_then(|streams| if streams.len() == 1 { streams.into_iter().next().map(|x| x.codec) } else { None });
+    let codec = detected.as_deref().unwrap_or(&input_ext);
+    let (flags, minimum) = eac_audio_flags(settings, codec, &output_ext);
     if let Some(minimum) = minimum {
         crate::tool_versions::require_eac3to(settings, minimum)?;
+    }
+    if ["ac3", "eac3", "thd", "truehd"].contains(&codec) {
+        log(format!("eac3to: Dolby {codec}; параметры: {}; сохранение метки DialNorm: {}", flags.join(" "), if settings.keep_dialnorm {"включено (где применимо)"} else {"выключено (где применимо)"}), false);
     }
     c.args(flags);
     Ok(())
@@ -372,6 +409,9 @@ mod eac_option_tests {
     fn preserves_legacy_defaults_and_compressed_outputs() {
         let mut s = Settings::default();
         assert_eq!(eac_audio_flags(&s, "ac3", "ac3"), (vec![String::from("-keepdialnorm")], None));
+        s.keep_dialnorm = false;
+        assert_eq!(eac_audio_flags(&s, "ac3", "ac3"), (Vec::new(), None));
+        s.keep_dialnorm = true;
         s.eac3to_normalize = true;
         s.eac3to_apply_dialnorm = true;
         s.eac3to_allow_drc = true;
@@ -387,12 +427,61 @@ mod eac_option_tests {
 }
 
 // Do not silently drop extra audio streams when exporting a single elementary track.
-fn delay_audio_streams(s: &Settings, cwd: &Path, input: &Path) -> Result<Vec<(String,u64)>,String> {
+#[derive(Debug, serde::Deserialize)]
+struct AudioStream {
+    index: u64,
+    #[serde(rename = "codec_name")]
+    codec: String,
+    channels: u64,
+}
+fn probe_audio_streams(s: &Settings, cwd: &Path, input: &Path) -> Result<Vec<AudioStream>, String> {
     let probe=Path::new(&s.tools.ffmpeg).with_file_name(if cfg!(windows) {"ffprobe.exe"} else {"ffprobe"});
-    let out=cmd(&probe.to_string_lossy(),cwd)?.args(["-v","error","-select_streams","a","-show_entries","stream=codec_name,channels","-of","json"]).arg(input).output().map_err(|e|e.to_string())?;
+    let out=cmd(&probe.to_string_lossy(),cwd)?.args(["-v","error","-select_streams","a","-show_entries","stream=index,codec_name,channels","-of","json"]).arg(input).output().map_err(|e|e.to_string())?;
     if !out.status.success(){return Err("FFprobe: не удалось прочитать аудиопотоки".into());}
-    let json:serde_json::Value=serde_json::from_slice(&out.stdout).map_err(|e|e.to_string())?;
-    json["streams"].as_array().ok_or("FFprobe: нет аудиопотоков")?.iter().map(|x| Ok((x["codec_name"].as_str().ok_or("FFprobe: неизвестный кодек")?.to_owned(),x["channels"].as_u64().ok_or("FFprobe: неизвестное число каналов")?))).collect()
+    #[derive(serde::Deserialize)]
+    struct Streams { streams: Vec<AudioStream> }
+    let parsed: Streams = serde_json::from_slice(&out.stdout).map_err(|e|e.to_string())?;
+    Ok(parsed.streams)
+}
+fn delay_audio_streams(s: &Settings, cwd: &Path, input: &Path) -> Result<Vec<(String,u64)>,String> {
+    Ok(probe_audio_streams(s,cwd,input)?.into_iter().map(|x| (x.codec,x.channels)).collect())
+}
+fn dolby_decode_flags(s: &Settings, stream: &AudioStream) -> Result<Vec<String>, String> {
+    match stream.codec.as_str() {
+        "ac3" | "eac3" => Ok(vec![
+            format!("-drc_scale:{}", stream.index), (if s.eac3to_allow_drc {"1"} else {"0"}).into(),
+            format!("-target_level:{}", stream.index), (if s.eac3to_apply_dialnorm {"-31"} else {"0"}).into(),
+        ]),
+        "truehd" if s.eac3to_apply_dialnorm => Err("FFmpeg: применение DialNorm для TrueHD не поддерживается этим режимом. Отключите применение DialNorm или предварительно декодируйте через eac3to 4.01+.".into()),
+        _ => Ok(Vec::new()),
+    }
+}
+// Only for actual audio decoding. Stream-specific options must precede -i;
+// demuxing, remuxing and packet-copy paths never call this helper.
+pub(crate) fn ffmpeg_dolby_input(c: &mut Command, s: &Settings, cwd: &Path, input: &Path, all_audio: bool, log: &Log) -> Result<(), String> {
+    let streams = probe_audio_streams(s,cwd,input)?;
+    for stream in streams.iter().take(if all_audio {usize::MAX} else {1}) {
+        let flags = dolby_decode_flags(s, stream)?;
+        if !flags.is_empty() {
+            log(format!("FFmpeg: Dolby {} #{}: {}",stream.codec,stream.index,flags.join(" ")),false);
+            c.args(flags);
+        }
+    }
+    Ok(())
+}
+#[cfg(test)]
+#[test]
+fn dolby_decode_options_are_stream_specific() {
+    let mut s = Settings::default();
+    let mut stream = AudioStream {index: 3, codec: "eac3".into(), channels: 6};
+    assert_eq!(dolby_decode_flags(&s,&stream).unwrap(), ["-drc_scale:3","0","-target_level:3","0"]);
+    s.eac3to_apply_dialnorm = true;
+    s.eac3to_allow_drc = true;
+    assert_eq!(dolby_decode_flags(&s,&stream).unwrap(), ["-drc_scale:3","1","-target_level:3","-31"]);
+    stream.codec = "aac".into();
+    assert!(dolby_decode_flags(&s,&stream).unwrap().is_empty());
+    stream.codec = "truehd".into();
+    assert!(dolby_decode_flags(&s,&stream).is_err());
 }
 fn pipe(
     task: &Task,
@@ -406,7 +495,7 @@ fn pipe(
         return Err("QAAC: требуется один аудиопоток; извлеките нужную дорожку".into());
     }
     let mut ff = cmd(&s.tools.ffmpeg, cwd)?;
-    ffmpeg_input(&mut ff, task);
+    ffmpeg_input(&mut ff, task, s, cwd, log)?;
     ff.args(["-c:a", "pcm_s24le", "-f", "wav", "pipe:1"]);
     let mut qaac = cmd(&s.tools.qaac, cwd)?;
     qaac.args([
@@ -510,12 +599,12 @@ pub(crate) fn execute(
             eac_path(&mut c, &task.input);
             eac_path(&mut c, &temp);
             c.arg(format!("{:+}ms", task.delay)).arg("-progressnumbers");
-            eac_audio_options(&mut c, settings, &task.input, &temp)?;
+            eac_audio_options(&mut c, settings, &task.input, &temp, log)?;
             single(c, "eac3to", cancel, log)?;
         }
         Engine::Ffmpeg => {
             let mut c = cmd(&settings.tools.ffmpeg, folder.path())?;
-            ffmpeg_input(&mut c, task);
+            ffmpeg_input(&mut c, task, settings, folder.path(), log)?;
             match ext.to_string_lossy().to_ascii_lowercase().as_str() {
                 "mp3" => { c.args(["-c:a", "libmp3lame", "-q:a", &settings.mp3_quality.to_string()]); }
                 "aac" => { c.args(["-c:a", "aac", "-b:a", &format!("{}k", settings.ffmpeg_bitrate)]); }
@@ -534,7 +623,7 @@ pub(crate) fn execute(
                     let tracks=delay_audio_streams(settings,folder.path(),&task.input)?;
                     if tracks.len()!=1 {return Err("AC3: требуется один аудиопоток".into());}
                     let bitrate=match tracks[0].1 {1=>192,2=>384,3..=6=>640,_=>return Err("AC3: не более 6 каналов; автоматическое сведение отключено".into())};
-                    c.args(["-c:a","ac3","-b:a",&format!("{bitrate}k")]);
+                    c.args(["-c:a","ac3","-dialnorm","-31","-b:a",&format!("{bitrate}k")]);
                 }
                 _ => return Err("Неподдерживаемый формат FFmpeg для задержки".into()),
             }
@@ -614,6 +703,41 @@ mod tests {
             assert!(probe.args(["-v","error","-xerror","-i"]).arg(&dest).args(["-f","null","-"]).output().unwrap().status.success());
         }
         assert_eq!(fs::read(src).unwrap(),original);
+    }
+    #[test]
+    #[ignore = "requires installed FFmpeg and FFprobe"]
+    fn batch_mp3_reservoir_stream_copy_fallback() {
+        let s=Settings::for_tool_tests();
+        let d=tempfile::tempdir().unwrap();
+        let sub=d.path().join("-1025");fs::create_dir(&sub).unwrap();
+        let src=sub.join("_[Тест] episode 01 ! +.mp3");
+        let mut c=cmd(&s.tools.ffmpeg,d.path()).unwrap();
+        assert!(c.args(["-f","lavfi","-i","anoisesrc=r=48000:seed=17","-t","5","-ac","2","-c:a","libmp3lame","-q:a","0"]).arg(&src).output().unwrap().status.success());
+        let original=fs::read(&src).unwrap();
+        let plan=crate::model::scan_with_mode(d.path(),"lossless").unwrap();
+        assert_eq!(plan.tasks.len(),1);
+        let task=&plan.tasks[0];assert_eq!(task.delay,-1025);assert!(task.warning.is_none());
+        assert_eq!(task.output,d.path().join("_[Тест] episode 01 ! +-new.mp3"));
+        let messages=Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let captured=messages.clone();let log:Log=Arc::new(move |m,_|captured.lock().unwrap().push(m));
+        let cancel=AtomicBool::new(false);
+        let strict=raw_mp3_strict_delay(task,&d.path().join("strict.mp3"),&s,&cancel,&log);
+        assert!(strict.as_ref().is_err_and(|e|e.contains("no independent frame")),"{strict:?}");
+        execute(task,&s,&cancel,&log).unwrap();
+        assert!(messages.lock().unwrap().iter().any(|m|m.contains("FFmpeg stream copy fallback")));
+        let result=fs::read(&task.output).unwrap();assert_eq!(fs::read(&src).unwrap(),original);
+        // Verify exact compressed audio-frame bytes against the original suffix,
+        // ignoring regenerated MP3 metadata. No lossy encoding has occurred.
+        fn frames(bytes:&[u8])->Vec<Vec<u8>>{
+            let mut r=io::Cursor::new(bytes);let limit=mp3_bounds(&mut r).unwrap();
+            let mut packets=Vec::new();while let Some(f)=mp3_frame(&mut r,limit).unwrap(){if !f.metadata{packets.push(f.bytes);}}packets
+        }
+        let input_frames=frames(&original);let output_frames=frames(&result);
+        assert!(!output_frames.is_empty() && input_frames.ends_with(&output_frames));
+        let trimmed=(input_frames.len()-output_frames.len()) as i64*24;
+        assert!((trimmed-1025).abs()<=48,"trimmed {trimmed} ms");
+        assert!(execute(task,&s,&cancel,&log).is_err());
+        assert_eq!(fs::read(&task.output).unwrap(),result);
     }
     #[test]
     fn copy_preserves_source_and_never_overwrites_result() {

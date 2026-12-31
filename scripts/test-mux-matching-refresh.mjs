@@ -1,0 +1,22 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import ts from 'typescript';
+const source=fs.readFileSync(new URL('../src/muxMatching.ts',import.meta.url),'utf8');
+const code=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
+const {removeMatchAt,trimPadding}=await import('data:text/javascript;base64,'+Buffer.from(code).toString('base64'));
+const files=Array.from({length:24},(_,i)=>String(i+1));
+files.splice(18,0,'18.5');
+const overrides=files.map(n=>({name:n}));
+removeMatchAt(files,18,overrides);
+assert.equal(files.length,24);
+assert.equal(files[18],'19');
+assert.equal(files[23],'24');
+assert.deepEqual(overrides.map(o=>o.name),files);
+const padded=['1',null,'3',null,null];
+const options=[{name:'1'},null,{name:'3'},null,null];
+trimPadding(padded,options);
+assert.deepEqual(padded,['1',null,'3']); // internal intentional gap must survive
+removeMatchAt(padded,0,options);
+assert.deepEqual(padded,[null,'3']);
+assert.deepEqual(options,[null,{name:'3'}]);
+console.log('PASS: recap deletion shifts subsequent 24-series matches and overrides; trims only trailing padding');

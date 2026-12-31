@@ -1,7 +1,8 @@
 {
   "name": "dub-workbench",
-  "version": "0.3.31",
+  "version": "0.3.64",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "scripts": {
     "dev": "vite",

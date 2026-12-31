@@ -8,8 +8,9 @@ import changelog from '../CHANGELOG.md?raw';
 const props=defineProps<{current:string}>();
 type Entry={version:string;title:string;items:{kind:string;text:string}[]};
 function classify(line:string){
- const marker=line.match(/^\[(Новое|Исправление|Улучшение|Проверка)\]\s*/);
- if(marker)return {kind:marker[1],text:line.slice(marker[0].length)};
+ const marker=line.match(/^\[([^\]]+)\]\s*/);
+ const kinds:Record<string,string>={'Новое':'Новое','Исправление':'Исправление','Исправлено':'Исправление','Улучшение':'Улучшение','Улучшено':'Улучшение','Проверка':'Проверка','Изменение':'Изменение'};
+ if(marker&&Object.hasOwn(kinds,marker[1]))return {kind:kinds[marker[1]],text:line.slice(marker[0].length)};
  const kind=/^(исправ|убран|устран|возвращ)/i.test(line)?'Исправление':/^(новый|новая|новое|добавлен)/i.test(line)?'Новое':/^(провер|тест)/i.test(line)?'Проверка':/^(улучш|оптимиз|обновл)/i.test(line)?'Улучшение':'Изменение';
  return {kind,text:line};
 }
@@ -39,7 +40,9 @@ const displayReleases=computed(()=>locale.value==='ru'?releases:releases.map(r=>
 .history-timeline{display:grid;gap:18px;margin:6px 0 0 12px;padding-left:28px;border-left:2px solid color-mix(in srgb,var(--accent) 45%,var(--border))}
 .history-release{position:relative;padding:24px;display:grid;gap:13px;min-width:0}
 .history-release:before{content:'';position:absolute;left:-30px;transform:translateX(-50%);top:31px;width:14px;height:14px;border:2px solid var(--accent);background:var(--panel);border-radius:50%}
-.history-release.current:before{background:var(--accent);outline:4px solid color-mix(in srgb,var(--accent) 18%,transparent)}
+.history-release.current:before{background:var(--accent);box-shadow:0 0 0 0 color-mix(in srgb,var(--accent) 40%,transparent);animation:history-pulse 2s ease-out infinite}
+@keyframes history-pulse{0%{box-shadow:0 0 0 0 color-mix(in srgb,var(--accent) 42%,transparent)}75%,100%{box-shadow:0 0 0 9px transparent}}
+@media(prefers-reduced-motion:reduce){.history-release.current:before{animation:none;box-shadow:0 0 0 4px color-mix(in srgb,var(--accent) 18%,transparent)}}
 .history-badges{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .history-version,.history-current,.history-kind{padding:5px 10px;border:1px solid var(--border);border-radius:20px;font-size:12px;font-weight:600;white-space:nowrap;color:var(--muted);background:var(--surface)}
 .history-version,.history-current{color:var(--accent);background:color-mix(in srgb,var(--accent) 9%,var(--panel));border-color:color-mix(in srgb,var(--accent) 32%,var(--border))}

@@ -21,6 +21,12 @@ pub(crate) struct Request {
     root: String,
     recursive: bool,
     format: String,
+    audio_profile: String,
+    audio_output: String,
+    audio_args: String,
+    audio_custom: bool,
+    audio_rate: u32,
+    audio_quality: Option<u32>,
     bitrate: u32,
     quality: u32,
     ffmpeg_mode: String,
@@ -45,6 +51,7 @@ pub(crate) struct Request {
     cq: u32,
     gpu_decode: String,
     keep_other: bool,
+    in_place: bool,
 }
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct Row {
@@ -53,6 +60,11 @@ pub(crate) struct Row {
     pub(crate) name: String,
     engine: String,
     pub(crate) warning: Option<String>,
+}
+#[derive(Debug, Serialize)]
+pub(crate) struct Preview {
+    rows: Vec<Row>,
+    issue: Option<String>,
 }
 const AUDIO: &[&str] = &[
     "wav", "w64", "flac", "ac3", "eac3", "dts", "aac", "m4a", "mp3", "ogg", "opus", "thd",
@@ -101,6 +113,9 @@ fn files(root: &Path, recursive: bool, out: &mut Vec<PathBuf>) -> Result<(), Str
     }
     Ok(())
 }
+fn direct_metadata(r: &Request) -> bool {
+    r.in_place && matches!(r.kind.as_str(), "rename" | "flags")
+}
 fn auto_fps_format(extension: &str) -> &str {
     match extension {
         "wav" | "w64" | "ac3" | "dts" | "flac" => extension,
@@ -146,6 +161,84 @@ fn validate_ffmpeg_audio(r: &Request) -> Result<(), String> {
         _ => return Err("Недопустимый режим FFmpeg или качество AAC (1–5)".into()),
     }
     Ok(())
+}
+// Keep legacy format IDs for the rest of the application; the audio profile and
+// output extension are separate validated fields, never inferred from filenames.
+fn audio_output(r: &Request) -> &str {
+    if !r.audio_output.is_empty() { &r.audio_output }
+    else if r.format == "qaac" { "m4a" } else { &r.format }
+}
+fn audio_profile(r: &Request) -> &str {
+    if r.audio_profile.is_empty() { "lc" } else { &r.audio_profile }
+}
+fn validate_audio_conversion(r: &Request) -> Result<(), String> {
+    let output=audio_output(r);
+    let profile=audio_profile(r);
+    let compatible=match r.format.as_str() {
+        "mkv" | "mka" | "mp4" => output==r.format,
+        "copy_audio" => matches!(output,"m4a"|"aac"),
+        "qaac" => matches!(profile,"lc"|"he"|"alac") && matches!(output,"m4a"|"aac"|"caf") && !(profile=="alac" && output=="aac"),
+        "aac" => profile=="lc" && matches!(output,"aac"|"m4a"),
+        "ac3" => output=="ac3",
+        _ => false,
+    };
+    if !compatible {return Err("Несовместимый кодек, кодировщик или формат файла".into());}
+    if matches!(r.format.as_str(),"mkv"|"mka"|"mp4"|"copy_audio") {
+        if r.audio_custom || !r.audio_args.trim().is_empty() || r.audio_rate!=0 || r.audio_quality.is_some() {return Err("Copy: параметры кодирования недоступны".into());}
+        return Ok(());
+    }
+    if r.audio_rate!=0 && ![8000,11025,12000,16000,22050,24000,32000,44100,48000,64000,88200,96000,176400,192000].contains(&r.audio_rate) {return Err("Недопустимая частота дискретизации".into());}
+    if r.format=="ac3" && r.audio_rate!=0 && ![32000,44100,48000].contains(&r.audio_rate) {return Err("AC3: 32, 44.1 или 48 кГц".into());}
+    if r.audio_quality.is_some_and(|q|q>2) || (r.audio_quality.is_some() && (r.format!="qaac" || profile=="alac")) {return Err("Качество кодировщика QAAC: 0–2".into());}
+    if r.audio_custom || !r.audio_args.trim().is_empty() {return custom_audio_args(r).map(|_|());}
+    if r.format=="qaac" {
+        if profile=="alac" {return Ok(());}
+        if profile=="he" && !matches!(r.mode.as_str(),"cvbr"|"abr"|"cbr") {return Err("HE-AAC: используйте CVBR, ABR или CBR".into());}
+        if (r.mode=="tvbr" && r.quality>127) ||
+           (matches!(r.mode.as_str(),"cvbr"|"abr"|"cbr") && !(32..=768).contains(&r.bitrate)) ||
+           !matches!(r.mode.as_str(),"tvbr"|"cvbr"|"abr"|"cbr"|"smart"|"smart_hq") {return Err("Некорректные настройки QAAC".into());}
+    } else {validate_ffmpeg_audio(r)?;}
+    Ok(())
+}
+// Deliberately allow only encoder options; no input/output, filter graphs, shell,
+// stream mapping, overwrite, metadata or format switches. Numeric pairs only.
+fn custom_audio_args(r: &Request) -> Result<Vec<&str>, String> {
+    let args:Vec<_>=r.audio_args.split_whitespace().collect();
+    if args.is_empty() || args.len()>24 || args.len()%2!=0 {return Err("Укажите пары параметр значение".into());}
+    let mut seen=HashSet::new();
+    let mut modes=0;
+    for pair in args.chunks_exact(2) {
+        let (key,value)=(pair[0],pair[1]);
+        if !seen.insert(key) {return Err(format!("Повторный параметр: {key}"));}
+        let n=value.parse::<u32>().ok();
+        let valid=if r.format=="qaac" {
+            match key {
+                "--tvbr" => {modes+=1;audio_profile(r)=="lc" && n.is_some_and(|v|v<=127)},
+                "--cvbr"|"--abr"|"--cbr" => {modes+=1;audio_profile(r)!="alac" && n.is_some_and(|v|(32..=768).contains(&v))},
+                "--quality" => audio_profile(r)!="alac" && n.is_some_and(|v|v<=2),
+                "--rate" => value=="keep" || n.is_some_and(|v|(8000..=192000).contains(&v)),
+                "--lowpass" => audio_profile(r)!="alac" && n.is_some_and(|v|(1000..=96000).contains(&v)),
+                "--bits-per-sample" => audio_profile(r)=="alac" && matches!(n,Some(16|20|24|32)),
+                _ => false
+            }
+        } else {
+            match key {
+                "-b:a" => {modes+=1;value.strip_suffix('k').and_then(|v|v.parse::<u32>().ok()).is_some_and(|v|if r.format=="ac3" {[32,40,48,56,64,80,96,112,128,160,192,224,256,320,384,448,512,576,640].contains(&v)} else {(32..=1024).contains(&v)})},
+                "-q:a" => {modes+=1;r.format=="aac" && n.is_some_and(|v|(1..=5).contains(&v))},
+                "-ar" => n.is_some_and(|v|if r.format=="ac3" {[32000,44100,48000].contains(&v)} else {(8000..=192000).contains(&v)}),
+                "-cutoff" => r.format=="aac" && n.is_some_and(|v|(1000..=96000).contains(&v)),
+                _ => false
+            }
+        };
+        if !valid {return Err(format!("Недопустимый параметр: {key} {value}"));}
+    }
+    if (audio_profile(r)=="alac" && r.format=="qaac" && modes!=0) || (!(audio_profile(r)=="alac" && r.format=="qaac") && modes!=1) {return Err("Укажите ровно один режим битрейта или качества".into());}
+    Ok(args)
+}
+pub(crate) fn audio_preview(r:&Request)->Result<String,String>{
+    validate_audio_conversion(r)?;
+    if r.kind!="convert" || r.audio_args.trim().is_empty() {return Err("Укажите пользовательские параметры аудио".into());}
+    Ok(r.audio_args.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 fn smart_audio_bitrate(format: &str, hq: bool, channels: u32) -> Result<u32, String> {
     match (format, hq, channels) {
@@ -213,21 +306,7 @@ fn validate(r: &Request) -> Result<(), String> {
                 return Err("Выберите выходной аудиоформат".into());
             }
         }
-        "convert" => {
-            if !["mkv", "mka", "mp4", "qaac", "aac", "ac3"].contains(&r.format.as_str()) {
-                return Err("Выберите формат".into());
-            }
-            if ["aac", "ac3"].contains(&r.format.as_str()) {
-                validate_ffmpeg_audio(r)?;
-            }
-            if r.format == "qaac"
-                && (r.quality > 127
-                    || !(32..=768).contains(&r.bitrate)
-                    || !["tvbr", "cvbr", "smart", "smart_hq"].contains(&r.mode.as_str()))
-            {
-                return Err("Некорректные настройки QAAC".into());
-            }
-        }
+        "convert" => validate_audio_conversion(r)?,
         "encode" => {
             if r.preset == "custom" {
                 custom_video_args(r)?;
@@ -247,20 +326,23 @@ fn validate(r: &Request) -> Result<(), String> {
         }
         "rename" => {
             let p = pairs(&r.text)?;
-            if p.is_empty() || p.iter().any(|(a, _)| a == "0") {
-                return Err("Введите номера аудиодорожек начиная с 1".into());
+            if p.is_empty() {
+                return Err("Введите ID аудиодорожек (начиная с 0)".into());
             }
         }
         "flags" => {
             let p = pairs(&r.defaults)?;
             if p.is_empty()
                 || p.iter()
-                    .any(|(a, b)| a == "0" || !["0", "1"].contains(&b.as_str()))
+                    .any(|(_, b)| !["0", "1"].contains(&b.as_str()))
             {
-                return Err("Номер дорожки с 1 = 0 или 1".into());
+                return Err("ID дорожки = 0 или 1".into());
             }
         }
         "tracks" => {
+            if [&r.order, &r.text, &r.defaults, &r.languages, &r.dimensions].iter().all(|s| s.trim().is_empty()) {
+                return Err("Укажите хотя бы один параметр дорожек или порядок ID".into());
+            }
             for s in [&r.text, &r.defaults, &r.languages, &r.dimensions] {
                 pairs(s)?;
             }
@@ -296,13 +378,46 @@ fn validate(r: &Request) -> Result<(), String> {
                 return Err("Выберите папку аудио и расширение".into());
             }
         }
-        "folders" | "collect" | "clear_tags" | "attachments" | "crc" | "remove_audio" => {}
+        "folders" => {
+            if folder_delays(&r.text, false)?.is_empty() {
+                return Err("Укажите список задержек".into());
+            }
+        }
+        "collect" | "clear_tags" | "attachments" | "crc" | "remove_audio" => {}
         _ => return Err("Неизвестная операция".into()),
     }
     Ok(())
 }
+fn folder_delays(text: &str, preview: bool) -> Result<Vec<i64>, String> {
+    let mut seen = HashSet::new();
+    let mut delays = Vec::new();
+    for line in text.lines().filter(|l| !l.trim().is_empty()) {
+        let value = line.split_whitespace().last().unwrap_or_default();
+        if matches!(value, "—" | "–" | "-") { continue; }
+        match model::parse_delay(value) {
+            Some(d) if seen.insert(d) => delays.push(d),
+            Some(_) => {},
+            None if preview => {},
+            None => return Err(format!("Некорректная задержка: {value}")),
+        }
+    }
+    Ok(delays)
+}
 pub(crate) fn scan(r: &Request) -> Result<Vec<Row>, String> {
     validate(r)?;
+    scan_files(r, false)
+}
+// Discovery is read-only. Invalid operation settings are reported separately;
+// only execution uses strict validation before scanning and writing files.
+pub(crate) fn preview_scan(r: &Request) -> Result<Preview, String> {
+    let issue = validate(r).err();
+    let mut candidate = r.clone();
+    if issue.is_some() && r.kind == "fps" && !["auto", "flac", "wav", "ac3", "eac3", "dts", "aac"].contains(&r.format.as_str()) {
+        candidate.format = "auto".into();
+    }
+    Ok(Preview { rows: scan_files(&candidate, true)?, issue })
+}
+fn scan_files(r: &Request, preview: bool) -> Result<Vec<Row>, String> {
     let root = Path::new(&r.root);
     if !root.is_absolute() || !root.exists() {
         return Err("Укажите существующий абсолютный путь".into());
@@ -312,18 +427,7 @@ pub(crate) fn scan(r: &Request) -> Result<Vec<Row>, String> {
         if !root.is_dir() {
             return Err("Выберите папку".into());
         }
-        let mut seen = HashSet::new();
-        for line in r.text.lines().filter(|l| !l.trim().is_empty()) {
-            let value = line
-                .split_whitespace()
-                .last()
-                .ok_or("Пустая строка задержки")?;
-            if matches!(value, "—" | "–" | "-") { continue; }
-            let d = model::parse_delay(value)
-                .ok_or_else(|| format!("Некорректная задержка: {value}"))?;
-            if !seen.insert(d) {
-                continue;
-            }
+        for d in folder_delays(&r.text, preview)? {
             let name = format!("{d:+}");
             let output = root.join(&name);
             rows.push(Row {
@@ -351,6 +455,7 @@ pub(crate) fn scan(r: &Request) -> Result<Vec<Row>, String> {
     } else {
         root.parent().ok_or("Некорректный исходный путь")?
     };
+    let import_ready = r.kind == "import" && validate(r).is_ok();
     for p in paths {
         let e = ext(&p);
         let n = stem(&p);
@@ -389,7 +494,7 @@ pub(crate) fn scan(r: &Request) -> Result<Vec<Row>, String> {
             }
             "convert" if r.format == "mp4" && vid && e != "mp4" => ("", "mp4", "FFmpeg"),
             "convert"
-                if ["aac", "ac3", "qaac"].contains(&r.format.as_str())
+                if ["aac", "ac3", "qaac", "copy_audio"].contains(&r.format.as_str())
                     && (audio
                         || vid
                         || (r.format == "aac"
@@ -397,11 +502,7 @@ pub(crate) fn scan(r: &Request) -> Result<Vec<Row>, String> {
             {
                 (
                     "_converted",
-                    if r.format == "qaac" {
-                        "m4a"
-                    } else {
-                        r.format.as_str()
-                    },
+                    if ["m4a","aac","caf","ac3"].contains(&audio_output(r)) {audio_output(r)} else if matches!(r.format.as_str(),"qaac"|"copy_audio") {"m4a"} else {r.format.as_str()},
                     if r.format == "qaac" { "QAAC" } else { "FFmpeg" },
                 )
             }
@@ -440,22 +541,25 @@ pub(crate) fn scan(r: &Request) -> Result<Vec<Row>, String> {
         };
         if root.is_dir()
             && r.kind != "collect"
+            && !direct_metadata(r)
             && !suffix.is_empty()
             && (lower.ends_with(suffix)
                 || (r.kind == "remove_audio" && lower.ends_with("_noaudio")))
         {
             continue;
         }
-        let output = if r.kind == "collect" {
+        let output = if direct_metadata(r) {
+            p.clone()
+        } else if r.kind == "collect" {
             base.join(format!("{n}.{output_ext}"))
         } else if r.kind == "edit" && r.mode == "folder" {
             base.join(format!("{n}-new.{output_ext}"))
         } else {
             parent.join(format!("{n}{suffix}.{output_ext}"))
         };
-        let warning = if output.exists() {
+        let warning = if output.exists() && !direct_metadata(r) {
             Some("Результат уже существует".into())
-        } else if r.kind == "import"
+        } else if import_ready
             && !Path::new(&r.audio_folder)
                 .join(format!("{n}.{}", r.audio_ext))
                 .is_file()
@@ -521,7 +625,7 @@ fn merge(mut c: Command, cancel: &AtomicBool, log: &Log) -> Result<(), String> {
     }
     result
 }
-fn ff_input(s: &Settings, cwd: &Path, p: &Path) -> Result<Command, String> {
+fn ff_input(s: &Settings, cwd: &Path, p: &Path, decode: Option<&Log>) -> Result<Command, String> {
     let mut c = engine::cmd(&s.tools.ffmpeg, cwd)?;
     c.args([
         "-hide_banner",
@@ -530,14 +634,15 @@ fn ff_input(s: &Settings, cwd: &Path, p: &Path) -> Result<Command, String> {
         "warning",
         "-stats",
         "-n",
-        "-i",
-    ])
-    .arg(p);
+    ]);
+    if let Some(log) = decode { engine::ffmpeg_dolby_input(&mut c, s, cwd, p, false, log)?; }
+    c.arg("-i").arg(p);
     Ok(c)
 }
 #[derive(Debug, Serialize)]
 pub(crate) struct TrackInfo {
     id: u64,
+    number: Option<u64>,
     kind: String,
     codec: String,
     name: String,
@@ -548,45 +653,194 @@ pub(crate) fn track_info(path: &Path, settings: &Settings) -> Result<Vec<TrackIn
     if !path.is_file() || !path.is_absolute() {
         return Err("Выберите файл".into());
     }
-    let mut command = engine::cmd(
-        &settings.tools.mkvmerge,
-        path.parent().ok_or("Некорректный исходный путь")?,
-    )?;
-    let output = command
-        .arg("-J")
-        .arg(path)
-        .output()
-        .map_err(|e| e.to_string())?;
-    if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).into_owned());
+    let info=crate::mux::inspect(&path.to_string_lossy(), settings)?;
+    let numbers: HashMap<u64,u64> = info.details["tracks"].as_array().into_iter().flatten()
+        .filter_map(|t| Some((t["id"].as_u64()?, t["properties"]["number"].as_u64()?))).collect();
+    Ok(info.tracks.into_iter().map(|t|TrackInfo{id:t.id,number:numbers.get(&t.id).copied(),kind:t.kind,codec:t.codec,name:t.name,language:t.language,default:t.default}).collect())
+}
+#[derive(Debug, PartialEq, Eq)]
+struct MetadataChange { id:u64, number:u64, value:String }
+fn metadata_pairs(r: &Request, tracks: &[TrackInfo]) -> Result<Vec<MetadataChange>,String> {
+    let mut used=HashSet::new();
+    pairs(if r.kind=="rename" {&r.text} else {&r.defaults})?.into_iter().map(|(id,value)|{
+        let id=id.parse::<u64>().map_err(|e|e.to_string())?;
+        if !used.insert(id) { return Err(format!("Повторный ID дорожки: {id}")); }
+        let track=tracks.iter().find(|t|t.id==id).ok_or_else(|| {
+            let ids=tracks.iter().filter(|t|r.kind!="rename"||t.kind=="audio").map(|t|t.id.to_string()).collect::<Vec<_>>().join(", ");
+            format!("ID дорожки {id} отсутствует. Доступные ID: {ids}")
+        })?;
+        if r.kind=="rename" && track.kind!="audio" {return Err(format!("ID {id} не является аудиодорожкой"));}
+        let number=track.number.filter(|n|*n>0).ok_or_else(||format!("Не удалось определить номер Matroska для ID {id}"))?;
+        if tracks.iter().filter(|t|t.number==Some(number)).count()!=1 {return Err(format!("Неоднозначный номер Matroska для ID {id}"));}
+        Ok(MetadataChange{id,number,value})
+    }).collect()
+}
+fn add_metadata_args(command:&mut Command,r:&Request,changes:&[MetadataChange]){
+    for change in changes {
+        command.arg("--edit").arg(format!("track:@{}",change.number))
+            .arg("--set").arg(format!("{}={}",if r.kind=="rename" {"name"} else {"flag-default"},change.value));
     }
-    let json: serde_json::Value =
-        serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())?;
-    if json["container"]["recognized"] != true {
-        return Err("Контейнер не распознан MKVToolNix".into());
+}
+fn verify_metadata_changes(before:&[TrackInfo], after:&[TrackInfo],r:&Request,changes:&[MetadataChange])->Result<(),String>{
+    if after.len()!=before.len() || changes.iter().any(|change| {
+        after.iter().find(|t|t.id==change.id && t.number==Some(change.number)).map_or(true,|t|
+            if r.kind=="rename" { t.kind!="audio" || t.name!=change.value } else { t.default!=(change.value=="1") })
+    }) {return Err("mkvpropedit: повторная проверка не подтвердила записанные изменения".into());}
+    Ok(())
+}
+fn edit_metadata_direct(row:&Row,r:&Request,s:&Settings,cancel:&AtomicBool,log:&Log)->Result<(),String>{
+    if row.input!=row.output || !row.input.is_file() || !MATROSKA.contains(&ext(&row.input).as_str()) {
+        return Err("Некорректный исходный файл для редактирования".into());
     }
-    let tracks = json["tracks"].as_array().ok_or("Нет списка дорожек")?;
-    Ok(tracks
-        .iter()
-        .filter_map(|track| {
-            Some(TrackInfo {
-                id: track["id"].as_u64()?,
-                kind: track["type"].as_str()?.into(),
-                codec: track["codec"].as_str().unwrap_or("").into(),
-                name: track["properties"]["track_name"]
-                    .as_str()
-                    .unwrap_or("")
-                    .into(),
-                language: track["properties"]["language"]
-                    .as_str()
-                    .unwrap_or("")
-                    .into(),
-                default: track["properties"]["default_track"]
-                    .as_bool()
-                    .unwrap_or(false),
-            })
-        })
-        .collect())
+    let before=track_info(&row.input,s)?;
+    let changes=metadata_pairs(r,&before)?;
+    let mut command=engine::cmd(&s.tools.mkvpropedit,row.input.parent().ok_or("Некорректный путь")?)?;
+    command.arg(&row.input);
+    add_metadata_args(&mut command,r,&changes);
+    if cancel.load(Ordering::Relaxed) {return Err("Отменено".into());}
+    log("mkvpropedit: изменение метаданных исходного файла без копирования; остановка после текущего файла".into(),false);
+    // Never terminate an in-place header write on cancellation. Stop between files.
+    let result=command.output();
+    crate::mux_cache::invalidate(&row.input);
+    let result=result.map_err(|e|format!("mkvpropedit: {e}"))?;
+    let message=format!("{} {}",String::from_utf8_lossy(&result.stdout),String::from_utf8_lossy(&result.stderr)).trim().to_owned();
+    if !message.is_empty(){log(message.clone(),!result.status.success()&&result.status.code()!=Some(1));}
+    if !result.status.success()&&result.status.code()!=Some(1){
+        return Err(format!("mkvpropedit: {} — {}",result.status,message.chars().take(1000).collect::<String>()));
+    }
+    let after=track_info(&row.input,s)?;
+    verify_metadata_changes(&before,&after,r,&changes)?;
+    log("mkvpropedit: изменения подтверждены повторным чтением".into(),false);
+    Ok(())
+}
+
+#[cfg(test)]
+mod metadata_edit_tests {
+    use super::*;
+    #[test]
+    fn preview_without_metadata_mappings_keeps_files_and_execution_requires_valid_input() {
+        let d=tempfile::tempdir().unwrap();
+        let file=d.path().join("episode.mkv");
+        fs::write(&file,b"fixture").unwrap();
+        let mut r=Request{kind:"rename".into(),root:d.path().to_string_lossy().into(),in_place:true,..Default::default()};
+        for kind in ["rename","flags"] {
+            r.kind=kind.into();
+            for text in ["","  ","11=","bad"] {
+                r.text=text.into();r.defaults=text.into();
+                let preview=preview_scan(&r).unwrap();
+                assert!(preview.issue.is_some());
+                let rows=preview.rows;
+                assert_eq!(rows.len(),1);
+                assert_eq!(rows[0].input,file);
+                assert!(scan(&r).is_err());
+            }
+            r.text="11=Persona99".into();r.defaults="11=1".into();
+            assert_eq!(scan(&r).unwrap()[0].input,file);
+        }
+        r.root=d.path().join("missing").to_string_lossy().into();
+        assert!(preview_scan(&r).is_err());
+    }
+    #[test]
+    fn preview_keeps_candidates_with_invalid_operation_settings() {
+        let d = tempfile::tempdir().unwrap();
+        let mkv = d.path().join("episode.mkv");
+        let flac = d.path().join("episode.flac");
+        fs::write(&mkv, b"fixture").unwrap();
+        fs::write(&flac, b"fixture").unwrap();
+        let mut r = Request { root: d.path().to_string_lossy().into(), ..Default::default() };
+        for kind in ["tracks", "tags", "import", "encode", "fps", "manual_delay", "edit", "convert"] {
+            r.kind = kind.into();
+            r.format = if kind == "convert" { "aac" } else { "auto" }.into();
+            r.delay = model::MAX_DELAY_MS + 1;
+            let plan = preview_scan(&r).unwrap();
+            assert!(plan.issue.is_some(), "{kind}");
+            assert!(plan.rows.iter().any(|row| &row.input == if ["fps", "manual_delay", "edit"].contains(&kind) { &flac } else { &mkv }), "{kind}");
+            assert!(scan(&r).is_err(), "{kind}");
+        }
+        r.kind = "tracks".into();
+        r.order = "0,1".into();
+        assert!(preview_scan(&r).unwrap().issue.is_none());
+        r.order = "0,x".into();
+        assert_eq!(preview_scan(&r).unwrap().rows.len(), 1);
+        assert!(scan(&r).is_err());
+        r.kind = "folders".into();
+        r.text = "+120\ninvalid\n-157\n—".into();
+        let plan = preview_scan(&r).unwrap();
+        assert!(plan.issue.is_some());
+        assert_eq!(plan.rows.len(), 2);
+        assert!(scan(&r).is_err());
+        r.text = "+120\n-157\n—".into();
+        assert!(preview_scan(&r).unwrap().issue.is_none());
+        assert_eq!(scan(&r).unwrap().len(), 2);
+    }
+    #[test]
+    fn direct_mode_and_selector_validation() {
+        let d=tempfile::tempdir().unwrap();
+        let file=d.path().join("episode.mkv");
+        fs::write(&file,b"fixture").unwrap();
+        let mut r=Request{kind:"rename".into(),root:file.to_string_lossy().into(),text:"1=Studio".into(),in_place:true,..Default::default()};
+        let rows=scan(&r).unwrap();
+        assert_eq!(rows.len(),1);
+        assert_eq!(rows[0].input,rows[0].output);
+        assert!(rows[0].warning.is_none());
+        let make=|id, number,kind:&str| TrackInfo{id,number:Some(number),kind:kind.into(),codec:String::new(),name:String::new(),language:String::new(),default:false};
+        let tracks=vec![make(0,7,"video"),make(1,42,"audio"),make(2,3,"subtitles"),make(11,99,"audio")];
+        assert_eq!(metadata_pairs(&r,&tracks).unwrap(),vec![MetadataChange{id:1,number:42,value:"Studio".into()}]);
+        r.text="11=Persona99".into();assert_eq!(metadata_pairs(&r,&tracks).unwrap()[0].number,99);
+        r.text="12=Missing".into();assert!(metadata_pairs(&r,&tracks).is_err());
+        r.text="2=Bad".into();assert!(metadata_pairs(&r,&tracks).is_err());
+        r.text="1=A\n01=B".into();assert!(metadata_pairs(&r,&tracks).is_err());
+        r.kind="flags".into();r.defaults="0=1".into();assert_eq!(metadata_pairs(&r,&tracks).unwrap()[0].number,7);
+        r.defaults="11=0".into();assert_eq!(metadata_pairs(&r,&tracks).unwrap()[0].number,99);
+        r.in_place=false;let copy=scan(&r).unwrap().remove(0);assert_ne!(copy.input,copy.output);
+    }
+    #[test]
+    #[ignore = "requires FFmpeg, mkvmerge and mkvpropedit paths"]
+    fn edit_real_mkv_in_place() {
+        let d=tempfile::tempdir().unwrap();let path=d.path().join("Test ! [1].mkv");
+        let mut s=Settings::default();
+        s.tools.ffmpeg=std::env::var("DUB_TEST_FFMPEG").unwrap();
+        s.tools.mkvmerge=std::env::var("DUB_TEST_MKVMERGE").unwrap();
+        s.tools.mkvpropedit=std::env::var("DUB_TEST_MKVPROPEDIT").unwrap();
+        assert!(Command::new(&s.tools.ffmpeg).args(["-v","error","-f","lavfi","-i","color=s=64x64:r=10","-f","lavfi","-i","anullsrc=r=48000:cl=stereo","-t","1","-map","0:v"]).args((0..11).flat_map(|_| ["-map","1:a"])).args(["-c:v","mpeg4","-c:a","flac"]).arg(&path).status().unwrap().success());
+        let packet_hash=||Command::new(&s.tools.ffmpeg).args(["-v","error","-i"]).arg(&path).args(["-map","0:a:0","-c","copy","-f","hash","-"]).output().unwrap().stdout;
+        let hash=packet_hash();assert!(!hash.is_empty());
+        let stop=AtomicBool::new(false);let log:Log=std::sync::Arc::new(|_,_|{});
+        let mut r=Request{kind:"rename".into(),root:path.to_string_lossy().into(),text:"12=Bad".into(),in_place:true,..Default::default()};
+        assert!(execute(&scan(&r).unwrap()[0],&r,&s,&stop,&log).is_err());
+        r.text="11=Persona99".into();
+        execute(&scan(&r).unwrap()[0],&r,&s,&stop,&log).unwrap();
+        let tracks=track_info(&path,&s).unwrap();
+        assert_eq!(tracks.iter().find(|t|t.id==11).unwrap().name,"Persona99");
+        assert!(tracks.iter().filter(|t|t.id!=11).all(|t|t.name.is_empty()));
+        r.kind="flags".into();r.defaults="0=0\n11=1".into();
+        execute(&scan(&r).unwrap()[0],&r,&s,&stop,&log).unwrap();
+        let tracks=track_info(&path,&s).unwrap();
+        assert!(!tracks.iter().find(|t|t.id==0).unwrap().default);
+        assert!(tracks.iter().find(|t|t.id==11).unwrap().default);
+        assert_eq!(packet_hash(),hash);
+        assert_eq!(fs::read_dir(d.path()).unwrap().count(),1);
+        r.kind="rename".into();r.text="11=Copy".into();r.in_place=false;
+        let row=scan(&r).unwrap().remove(0);
+        execute(&row,&r,&s,&stop,&log).unwrap();
+        assert_eq!(track_info(&row.output,&s).unwrap().iter().find(|t|t.id==11).unwrap().name,"Copy");
+        assert_eq!(track_info(&path,&s).unwrap().iter().find(|t|t.id==11).unwrap().name,"Persona99");
+    }
+}
+
+// Preserve the native integer precision of lossless sources. For decoded
+// floating-point/unknown sources use 32-bit integer PCM rather than silently
+// discarding precision. ALAC itself cannot represent floating-point samples.
+fn alac_pcm_codec(settings:&Settings,cwd:&Path,input:&Path)->Result<&'static str,String>{
+    let probe=Path::new(&settings.tools.ffmpeg).with_file_name(if cfg!(windows){"ffprobe.exe"}else{"ffprobe"});
+    let out=engine::cmd(&probe.to_string_lossy(),cwd)?.args(["-v","error","-select_streams","a:0","-show_entries","stream=sample_fmt,bits_per_sample,bits_per_raw_sample","-of","json"]).arg(input).output().map_err(|e|e.to_string())?;
+    if !out.status.success(){return Err("FFprobe: не определена разрядность аудио".into());}
+    let json:serde_json::Value=serde_json::from_slice(&out.stdout).map_err(|e|e.to_string())?;
+    let track=json["streams"].as_array().and_then(|v|v.first()).ok_or("Нет аудиодорожки")?;
+    let bits=|key:&str|track[key].as_u64().or_else(||track[key].as_str().and_then(|s|s.parse().ok())).filter(|v|*v>0);
+    let sample=track["sample_fmt"].as_str().unwrap_or("");
+    let n=bits("bits_per_raw_sample").or_else(||bits("bits_per_sample")).unwrap_or(if matches!(sample,"u8"|"u8p"|"s16"|"s16p"){16}else{32});
+    Ok(if n<=16 {"pcm_s16le"} else if n<=24 {"pcm_s24le"} else {"pcm_s32le"})
 }
 fn qaac(
     row: &Row,
@@ -597,7 +851,8 @@ fn qaac(
     cancel: &AtomicBool,
     log: &Log,
 ) -> Result<(), String> {
-    let mut ff = ff_input(settings, cwd, &row.input)?;
+    let pcm_codec=if audio_profile(request)=="alac" {alac_pcm_codec(settings,cwd,&row.input)?} else {"pcm_s24le"};
+    let mut ff = ff_input(settings, cwd, &row.input, Some(log))?;
     ff.args([
         "-map",
         "0:a:0",
@@ -605,51 +860,38 @@ fn qaac(
         "-sn",
         "-dn",
         "-c:a",
-        "pcm_s24le",
+        pcm_codec,
         "-f",
         "wav",
         "pipe:1",
     ]);
     let mut qaac_cmd = engine::cmd(&settings.tools.qaac, cwd)?;
-    let (flag, val) = if request.mode == "tvbr" {
-        ("--tvbr", request.quality)
-    } else if request.mode == "cvbr" {
-        ("--cvbr", request.bitrate)
+    let profile=audio_profile(request);
+    if profile=="he" {qaac_cmd.arg("--he");}
+    if profile=="alac" {qaac_cmd.arg("--alac");}
+    match audio_output(request) {"aac"=>{qaac_cmd.arg("--adts");},"caf"=>{qaac_cmd.arg("--caf");},_=>{}}
+    if !request.audio_args.trim().is_empty() {
+        qaac_cmd.args(custom_audio_args(request)?);
     } else {
-        let probe = Path::new(&settings.tools.ffmpeg).with_file_name("ffprobe.exe");
-        let mut probe_cmd = engine::cmd(&probe.to_string_lossy(), cwd)?;
-        let probe_output = probe_cmd
-            .args([
-                "-v",
-                "error",
-                "-select_streams",
-                "a:0",
-                "-show_entries",
-                "stream=channels",
-                "-of",
-                "csv=p=0",
-            ])
-            .arg(&row.input)
-            .output()
-            .map_err(|e| e.to_string())?;
-        let channels: u32 = String::from_utf8_lossy(&probe_output.stdout)
-            .trim()
-            .parse()
-            .map_err(|_| "FFprobe: не определено число каналов")?;
-        (
-            "--cvbr",
-            match (request.mode.as_str(), channels) {
-                ("smart_hq", 3..=6) => 384,
-                ("smart_hq", 7..) => 512,
-                (_, 3..=6) => 192,
-                _ => 256,
-            },
-        )
-    };
-    log(format!("QAAC: {flag} {val}"), false);
-    qaac_cmd
-        .args([flag, &val.to_string(), "--quality", &settings.qaac_encoder_quality.to_string(), "--ignorelength", "-", "-o"])
-        .arg(temp);
+        if profile!="alac" {
+            let (flag,val)=match request.mode.as_str(){
+                "tvbr"=>("--tvbr",request.quality),
+                "cvbr"=>("--cvbr",request.bitrate),
+                "abr"=>("--abr",request.bitrate),
+                "cbr"=>("--cbr",request.bitrate),
+                _=>{
+                    let channels=audio_channels(settings,cwd,&row.input)?;
+                    ("--cvbr",match (request.mode.as_str(),channels){
+                        ("smart_hq",3..=6)=>384,("smart_hq",7..)=>512,(_,3..=6)=>192,_=>256
+                    })
+                }
+            };
+            qaac_cmd.args([flag,&val.to_string(),"--quality",&request.audio_quality.unwrap_or(u32::from(settings.qaac_encoder_quality)).to_string()]);
+            log(format!("QAAC: {flag} {val}"),false);
+        }
+        if request.audio_rate!=0 {qaac_cmd.args(["--rate",&request.audio_rate.to_string()]);} else if profile=="alac" {qaac_cmd.args(["--rate","keep"]);}
+    }
+    qaac_cmd.args(["--ignorelength","-","-o"]).arg(temp);
     engine::run_pipeline(ff, qaac_cmd, "Нет WAV pipe", cancel, log)
 }
 fn xml(s: &str) -> String {
@@ -801,6 +1043,7 @@ pub(crate) fn execute(
     if cancel.load(Ordering::Relaxed) {
         return Err("Отменено".into());
     }
+    if direct_metadata(r) { return edit_metadata_direct(row,r,s,cancel,log); }
     if row.output.exists() {
         return Err("Результат уже существует".into());
     }
@@ -888,12 +1131,21 @@ pub(crate) fn execute(
                 c.arg(format!("-edit={},{:+}ms", r.timestamp, delay));
             }
             c.arg("-progressnumbers");
-            engine::eac_audio_options(&mut c, s, &row.input, &temp)?;
+            engine::eac_audio_options(&mut c, s, &row.input, &temp, log)?;
             engine::single(c, "eac3to", cancel, log)?;
         }
         "convert" if r.format == "qaac" => qaac(row, r, s, &temp, cwd, cancel, log)?,
+        "convert" if r.format=="copy_audio" => {
+            let probe=Path::new(&s.tools.ffmpeg).with_file_name(if cfg!(windows) {"ffprobe.exe"} else {"ffprobe"});
+            let result=engine::cmd(&probe.to_string_lossy(),cwd)?.args(["-v","error","-select_streams","a:0","-show_entries","stream=codec_name","-of","csv=p=0"]).arg(&row.input).output().map_err(|e|e.to_string())?;
+            let codec=String::from_utf8_lossy(&result.stdout);
+            if !result.status.success() || !(codec.trim()=="aac" || (audio_output(r)=="m4a" && codec.trim()=="alac")) {return Err("Copy: первая аудиодорожка несовместима с выбранным контейнером".into());}
+            let mut c=ff_input(s,cwd,&row.input,None)?;
+            c.args(["-map","0:a:0","-vn","-sn","-dn","-c:a","copy"]).arg(&temp);
+            engine::single(c,"FFmpeg",cancel,log)?;
+        }
         "convert" if ["mp4", "aac", "ac3"].contains(&r.format.as_str()) => {
-            let mut c = ff_input(s, cwd, &row.input)?;
+            let mut c = ff_input(s, cwd, &row.input, if r.format == "mp4" {None} else {Some(log)})?;
             if r.format == "mp4" {
                 c.args([
                     "-map",
@@ -915,7 +1167,10 @@ pub(crate) fn execute(
                     "-c:a",
                     &r.format,
                 ]);
-                if r.ffmpeg_mode == "vbr" {
+                if r.format == "ac3" { c.args(["-dialnorm", "-31"]); }
+                if !r.audio_args.trim().is_empty() {
+                    c.args(custom_audio_args(r)?);
+                } else if r.ffmpeg_mode == "vbr" {
                     c.args(["-q:a", &r.ffmpeg_quality.to_string()]);
                 } else {
                     let bitrate = if r.ffmpeg_mode.starts_with("smart") {
@@ -924,6 +1179,7 @@ pub(crate) fn execute(
                     c.args(["-b:a", &format!("{bitrate}k")]);
                 }
             }
+            if r.audio_args.trim().is_empty() && r.audio_rate!=0 {c.args(["-ar",&r.audio_rate.to_string()]);}
             c.arg(&temp);
             engine::single(c, "FFmpeg", cancel, log)?;
         }
@@ -934,7 +1190,7 @@ pub(crate) fn execute(
                 c.arg("-i").arg(&row.input);
                 c
             } else {
-                ff_input(s, cwd, &row.input)?
+                ff_input(s, cwd, &row.input, None)?
             };
             if r.kind == "crc" {
                 c.args([
@@ -960,6 +1216,8 @@ pub(crate) fn execute(
             engine::single(c, "FFmpeg", cancel, log)?;
         }
         "rename" | "flags" | "tags" => {
+            let metadata = if r.kind=="tags" { None } else { let before=track_info(&row.input,s)?; let changes=metadata_pairs(r,&before)?; Some((before,changes)) };
+            log("Создание безопасной копии MKV перед редактированием…".into(),false);
             fs::copy(&row.input, &temp).map_err(|e| e.to_string())?;
             let mut c = engine::cmd(&s.tools.mkvpropedit, cwd)?;
             c.arg(&temp);
@@ -967,30 +1225,11 @@ pub(crate) fn execute(
                 let tag = cwd.join("tags.xml");
                 fs::write(&tag,format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><Tags><Tag><Targets/><Simple><Name>Encoding settings</Name><String>{}</String></Simple></Tag></Tags>",xml(&r.text))).map_err(|e|e.to_string())?;
                 c.arg("--tags").arg(format!("track:v1:{}", tag.display()));
-            } else {
-                for (id, value) in pairs(if r.kind == "rename" {
-                    &r.text
-                } else {
-                    &r.defaults
-                })? {
-                    c.arg("--edit")
-                        .arg(format!(
-                            "track:{}{}",
-                            if r.kind == "rename" { "a" } else { "" },
-                            id
-                        ))
-                        .arg("--set")
-                        .arg(format!(
-                            "{}={value}",
-                            if r.kind == "rename" {
-                                "name"
-                            } else {
-                                "flag-default"
-                            }
-                        ));
-                }
+            } else if let Some((_,changes))=&metadata {
+                add_metadata_args(&mut c,r,changes);
             }
-            engine::single(c, "mkvpropedit", cancel, log)?;
+            merge(c, cancel, log)?;
+            if let Some((before,changes))=metadata { crate::mux_cache::invalidate(&temp); verify_metadata_changes(&before,&track_info(&temp,s)?,r,&changes)?; }
         }
         _ => {
             let mut c = engine::cmd(&s.tools.mkvmerge, cwd)?;
@@ -1172,10 +1411,14 @@ mod tests {
         let r = Request {
             root: d.path().to_string_lossy().into(),
             kind: "folders".into(),
-            text: "1 +0008\n2 +8\n3 -25\n4 —".into(),
+            text: "1 +0008\n2 +8\n3 -25\n4 —\n-569\n-569\n0".into(),
             ..Default::default()
         };
-        assert_eq!(scan(&r).unwrap().len(), 2);
+        fs::create_dir(d.path().join("-25")).unwrap();
+        let rows = scan(&r).unwrap();
+        assert_eq!(rows.iter().map(|row| row.name.as_str()).collect::<Vec<_>>(), vec!["+8", "-25", "-569", "+0"]);
+        assert!(rows[1].warning.is_some());
+        assert!(rows[2].warning.is_none());
     }
     #[test]
     fn nvenc_presets_keep_exact_cli_arguments() {
@@ -1515,7 +1758,7 @@ mod tests {
             quality: 91,
             mode: "tvbr".into(),
             text: "1=Test Audio".into(),
-            defaults: "2=1".into(),
+            defaults: "1=1".into(),
             language: "rus".into(),
             audio_folder: d.path().to_string_lossy().into(),
             audio_ext: "flac".into(),
@@ -1699,5 +1942,84 @@ mod auto_fps_tests {
             let r = Request { kind:"fps".into(), root:file.to_string_lossy().into(),format:"auto".into(),from_fps:"24".into(),to_fps:"25".into(),..Default::default() };
             assert_eq!(ext(&scan(&r).unwrap()[0].output), output);
         }
+    }
+}
+
+#[cfg(test)]
+mod audio_conversion_options_tests {
+    use super::*;
+    #[test]
+    fn tuple_compatibility_and_custom_arguments() {
+        let mut r=Request{kind:"convert".into(),format:"qaac".into(),mode:"cvbr".into(),bitrate:96,..Default::default()};
+        for profile in ["lc","he","alac"] {
+            r.audio_profile=profile.into();
+            for output in ["aac","m4a","caf"] {
+                r.audio_output=output.into();
+                assert_eq!(validate_audio_conversion(&r).is_ok(),!(profile=="alac" && output=="aac"));
+            }
+        }
+        r.audio_profile="he".into();r.audio_output="m4a".into();r.mode="tvbr".into();
+        assert!(validate_audio_conversion(&r).is_err());
+        r.audio_custom=true;r.audio_args="--cvbr 96 --quality 2".into();
+        assert!(audio_preview(&r).is_ok());
+        for bad in ["","--tvbr 90","--cvbr 96 --adts 1","--cvbr 96 --quality 3","--cvbr 96 --abr 96","--cvbr 96 -o evil.m4a"] {
+            r.audio_args=bad.into();assert!(audio_preview(&r).is_err(),"{bad}");
+        }
+        r.audio_profile="alac".into();r.audio_args="--rate keep".into();assert!(audio_preview(&r).is_ok());
+        r.audio_args="--cvbr 96".into();assert!(audio_preview(&r).is_err());
+        r.format="aac".into();r.audio_profile="lc".into();r.audio_args="-b:a 256k -ar 48000".into();assert!(audio_preview(&r).is_ok());
+        r.audio_args="-b:a 256k -i input.wav".into();assert!(audio_preview(&r).is_err());
+        r.format="ac3".into();r.audio_output="ac3".into();r.audio_args="-b:a 640k".into();assert!(audio_preview(&r).is_ok());
+        r.audio_args="-b:a 641k".into();assert!(audio_preview(&r).is_err());
+    }
+    #[test]
+    #[ignore="requires local FFmpeg and QAAC"]
+    fn encode_actual_profiles_and_containers() {
+        let d=tempfile::tempdir().unwrap();
+        let ff=std::env::var("DUB_TEST_FFMPEG").unwrap();
+        let qaac=std::env::var("DUB_TEST_QAAC").unwrap();
+        let mut settings=Settings::default();settings.tools.ffmpeg=ff.clone();settings.tools.qaac=qaac;
+        let probe=Path::new(&ff).with_file_name("ffprobe.exe");
+        let log:Log=std::sync::Arc::new(|m,_|eprintln!("{m}"));
+        let cancel=AtomicBool::new(false);
+        for (index,format,profile,output,expected) in [
+            (0,"qaac","lc","m4a","aac"),(1,"qaac","lc","aac","aac"),(2,"qaac","lc","caf","aac"),
+            (3,"qaac","he","m4a","aac"),(4,"qaac","he","aac","aac"),(5,"qaac","he","caf","aac"),
+            (6,"qaac","alac","m4a","alac"),(7,"qaac","alac","caf","alac"),
+            (8,"aac","lc","m4a","aac"),(9,"aac","lc","aac","aac"),(10,"ac3","lc","ac3","ac3")
+        ] {
+            let input=d.path().join(format!("sample {index}.wav"));
+            assert!(Command::new(&ff).args(["-hide_banner","-loglevel","error","-f","lavfi","-i","sine=frequency=440:sample_rate=48000","-ac","2","-t","1","-c:a","pcm_s24le"]).arg(&input).status().unwrap().success());
+            let request=Request{kind:"convert".into(),root:input.to_string_lossy().into(),format:format.into(),audio_profile:profile.into(),audio_output:output.into(),mode:if profile=="he" {"cvbr"} else {"tvbr"}.into(),quality:90,bitrate:if profile=="he" {64} else {256},ffmpeg_mode:"cbr".into(),..Default::default()};
+            let rows=scan(&request).unwrap();
+            execute(&rows[0],&request,&settings,&cancel,&log).unwrap_or_else(|e|panic!("{format}/{profile}/{output}: {e}"));
+            let actual=Command::new(&probe).args(["-v","error","-select_streams","a:0","-show_entries","stream=codec_name","-of","csv=p=0"]).arg(&rows[0].output).output().unwrap();
+            assert!(actual.status.success(),"{profile}/{output}");
+            assert_eq!(String::from_utf8_lossy(&actual.stdout).trim(),expected);
+            if profile=="alac" {
+                let decode=|p:&Path| Command::new(&ff).args(["-v","error","-i"]).arg(p).args(["-map","0:a:0","-f","s32le","-c:a","pcm_s32le","-"]).output().unwrap().stdout;
+                let before=decode(&input);
+                let after=if output=="caf" {
+                    let wav=d.path().join("caf-decoded.wav");
+                    assert!(Command::new(&settings.tools.qaac).arg("--decode").arg(&rows[0].output).arg("-o").arg(&wav).status().unwrap().success());
+                    decode(&wav)
+                } else {decode(&rows[0].output)};assert!(before==after,"{output} ALAC PCM changed: input {} bytes, output {} bytes, first difference {:?}",before.len(),after.len(),before.iter().zip(after.iter()).position(|(a,b)|a!=b));
+            }
+        }
+        let input=d.path().join("sample 0_converted.m4a");
+        let request=Request{kind:"convert".into(),root:input.to_string_lossy().into(),format:"copy_audio".into(),audio_output:"aac".into(),..Default::default()};
+        let rows=scan(&request).unwrap();execute(&rows[0],&request,&settings,&cancel,&log).unwrap();
+        assert!(rows[0].output.exists()&&input.exists());
+        let mut request=Request{kind:"convert".into(),root:d.path().join("sample 0.wav").to_string_lossy().into(),format:"qaac".into(),audio_profile:"lc".into(),audio_output:"caf".into(),audio_custom:true,audio_args:"--tvbr 100 --quality 2".into(),..Default::default()};
+        let rows=scan(&request).unwrap();execute(&rows[0],&request,&settings,&cancel,&log).unwrap();
+        request.format="aac".into();request.audio_output="aac".into();request.audio_args="-b:a 192k -ar 48000".into();
+        let rows=scan(&request).unwrap(); // same filename as existing output? sample 0 had only m4a/caf.
+        execute(&rows[0],&request,&settings,&cancel,&log).unwrap();
+    }
+    #[test]
+    fn selected_container_changes_queue_extension() {
+        let d=tempfile::tempdir().unwrap();let file=d.path().join("episode.flac");fs::write(&file,b"fixture").unwrap();
+        let mut r=Request{kind:"convert".into(),root:file.to_string_lossy().into(),format:"qaac".into(),mode:"tvbr".into(),quality:90,..Default::default()};
+        for out in ["aac","m4a","caf"] {r.audio_output=out.into();assert_eq!(scan(&r).unwrap()[0].output,d.path().join(format!("episode_converted.{out}")));}
     }
 }

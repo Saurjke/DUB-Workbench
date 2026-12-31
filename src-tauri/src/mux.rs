@@ -121,6 +121,10 @@ fn path_file(s: &str) -> Result<&Path, String> {
 }
 pub(crate) fn inspect(s: &str, settings: &Settings) -> Result<Info, String> {
     let p = path_file(s)?;
+    crate::mux_cache::identify(p, Path::new(&settings.tools.mkvmerge), || inspect_uncached(s, settings))
+}
+fn inspect_uncached(s: &str, settings: &Settings) -> Result<Info,String> {
+    let p = path_file(s)?;
     let mut c = engine::cmd(
         &settings.tools.mkvmerge,
         p.parent().ok_or("Нет родительской папки")?,
@@ -506,10 +510,9 @@ fn output_name(template:&str,source:&str,index:usize,info:&Info)->Result<String,
     if ["CON","PRN","AUX","NUL","COM1","COM2","COM3","COM4","COM5","COM6","COM7","COM8","COM9","LPT1","LPT2","LPT3","LPT4","LPT5","LPT6","LPT7","LPT8","LPT9"].contains(&base.as_str()) {return Err("Недопустимый шаблон имени результата".into());}
     Ok(name)
 }
-fn build_job(r: &Request, i: usize, settings: &Settings) -> Result<Job, String> {
+fn job_output(r: &Request, i: usize, info: &Info) -> Result<PathBuf,String> {
     let v = &r.videos[i];
-    let p = path_file(&v.path)?;
-    let info = inspect(&v.path, settings)?;
+    let p = Path::new(&v.path);
     let dest = Path::new(&r.destination);
     let mut name = p
         .file_stem()
@@ -520,8 +523,16 @@ fn build_job(r: &Request, i: usize, settings: &Settings) -> Result<Job, String> 
         let re = regex::Regex::new(r"(?i)\s*\[[0-9a-f]{8}\]").map_err(|e| e.to_string())?;
         name = re.replace_all(&name, "").into_owned();
     }
-    let name=output_name(&r.filename_template,&name,i,&info)?;
+    let name=output_name(&r.filename_template,&name,i,info)?;
     let output = dest.join(format!("{name}.mkv"));
+    Ok(output)
+}
+pub(crate) fn build_job(r: &Request, i: usize, settings: &Settings, cancel: &AtomicBool) -> Result<Job, String> {
+    if cancel.load(Ordering::Relaxed) { return Err("Отменено".into()); }
+    let v = &r.videos[i];
+    path_file(&v.path)?;
+    let info = inspect(&v.path, settings)?;
+    let output = job_output(r, i, &info)?;
     let output_str = output.to_string_lossy().into_owned();
     let mut args = vec!["-o".into(), output_str.clone()];
     if r.no_date {
@@ -651,6 +662,7 @@ fn build_job(r: &Request, i: usize, settings: &Settings) -> Result<Job, String> 
         let Some(Some(file)) = g.files.get(i) else {
             continue;
         };
+        if cancel.load(Ordering::Relaxed) { return Err("Отменено".into()); }
         let ext_info = inspect(file, settings)?;
         let tracks: Vec<_> = ext_info
             .tracks
@@ -749,7 +761,7 @@ fn build_job(r: &Request, i: usize, settings: &Settings) -> Result<Job, String> 
         audio_count,
     })
 }
-pub(crate) fn plan(r: &Request, s: &Settings) -> Result<Vec<Job>, String> {
+pub(crate) fn validate_request(r: &Request) -> Result<(), String> {
     if r.videos.is_empty() {
         return Err("Добавьте видео".into());
     }
@@ -760,10 +772,33 @@ pub(crate) fn plan(r: &Request, s: &Settings) -> Result<Vec<Job>, String> {
     if r.videos.len() > 5000 || r.groups.len() > 100 {
         return Err("Слишком большая очередь".into());
     }
+    Ok(())
+}
+/// Fast queue preview. Actual track validation and command construction happen per job at start.
+pub(crate) fn preview(r: &Request, source_info: &HashMap<String, Info>) -> Result<Vec<Job>, String> {
+    validate_request(r)?;
+    let unknown = Info { tracks: vec![], attachments: vec![], details: serde_json::json!({"tracks":[{"type":"video","properties":{"pixel_dimensions":"resolution"}}]}) };
+    let mut seen = HashSet::new();
+    let mut jobs = Vec::with_capacity(r.videos.len());
+    for (i,v) in r.videos.iter().enumerate() {
+        let info = source_info.get(&v.path).filter(|x| x.details["tracks"].as_array().is_some_and(|ts| ts.iter().any(|t| t["type"]=="video" && t["properties"]["pixel_dimensions"].is_string())));
+        let pending_resolution = r.filename_template.contains("%resolution%") && info.is_none();
+        let output = job_output(r,i,info.unwrap_or(&unknown))?;
+        let key = output.to_string_lossy().to_lowercase();
+        if !pending_resolution && !seen.insert(key) { return Err(format!("Коллизия выходных имён: {}",output.display())); }
+        let audio_count = r.groups.iter().filter(|g| g.kind=="audio" && g.files.get(i).is_some_and(Option::is_some)).count();
+        let warning = if !pending_resolution && output.exists() { Some("Результат уже существует".into()) } else { None };
+        jobs.push(Job { input: v.path.clone(), output: output.to_string_lossy().into_owned(), args: vec![], warning, input_size: fs::metadata(&v.path).map_err(|e| e.to_string())?.len(), audio_count });
+    }
+    Ok(jobs)
+}
+#[cfg(test)]
+fn plan(r: &Request, s: &Settings) -> Result<Vec<Job>, String> {
+    validate_request(r)?;
     let mut jobs = Vec::new();
     let mut seen = HashSet::new();
     for i in 0..r.videos.len() {
-        let j = build_job(r, i, s)?;
+        let j = build_job(r, i, s, &AtomicBool::new(false))?;
         let key = j.output.to_lowercase();
         if !seen.insert(key) {
             return Err(format!("Коллизия выходных имён: {}", j.output));
@@ -808,6 +843,7 @@ pub(crate) fn run(
     s: &Settings,
     cancel: &AtomicBool,
     log: &Log,
+    finalizing: impl FnOnce(),
 ) -> Result<String, String> {
     if job.warning.is_some() || Path::new(&job.output).exists() {
         return Err(job.warning.clone().unwrap_or_else(||"Результат уже существует".into()));
@@ -865,6 +901,7 @@ pub(crate) fn run(
     if cancel.load(Ordering::Relaxed) {
         return Err("Отменено".into());
     }
+    finalizing();
     let final_path = if r.add_crc {
         let name = output.file_stem().ok_or("Нет имени")?.to_string_lossy();
         output.with_file_name(format!("{name} [{:08X}].mkv", crc32(&temp, cancel)?))
@@ -877,6 +914,32 @@ pub(crate) fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn lightweight_preview_does_not_read_media_or_launch_tools() {
+        let d = tempfile::tempdir().unwrap();
+        let source = d.path().join("source");
+        let dest = d.path().join("destination");
+        fs::create_dir(&source).unwrap();
+        fs::create_dir(&dest).unwrap();
+        let videos: Vec<Video> = (0..51).map(|i| {
+            let path = source.join(format!("episode-{i:02}.mkv"));
+            fs::write(&path, b"not a media file").unwrap();
+            Video { path: path.to_string_lossy().into_owned(), edits: vec![] }
+        }).collect();
+        let groups = (0..6).map(|i| Group {
+            kind: (if i<4 {"audio"} else {"subtitles"}).into(),
+            files: (0..51).map(|_| Some("not-probed".into())).collect(),
+            ..Group::default()
+        }).collect();
+        let request = Request { videos, groups, destination: dest.to_string_lossy().into_owned(), ..Request::default() };
+        let jobs = preview(&request, &HashMap::new()).unwrap();
+        assert_eq!(jobs.len(), 51);
+        assert!(jobs.iter().all(|j| j.args.is_empty() && j.audio_count==4 && j.warning.is_none()));
+        fs::write(&jobs[0].output,b"existing").unwrap();
+        let jobs = preview(&request,&HashMap::new()).unwrap();
+        assert!(jobs[0].warning.is_some());
+        assert_eq!(fs::read(&jobs[0].output).unwrap().as_slice(), b"existing");
+    }
     #[test]
     fn filename_template_validates_and_expands(){
         let info=Info{tracks:vec![],attachments:vec![],details:serde_json::json!({"tracks":[{"type":"video","properties":{"pixel_dimensions":"1920x1080"}}]})};
@@ -1127,7 +1190,7 @@ mod tests {
             }
         });
         let before = fs::read(&video).unwrap();
-        let result = run(&jobs[0], &r, &s, &AtomicBool::new(false), &logger).unwrap();
+        let result = run(&jobs[0], &r, &s, &AtomicBool::new(false), &logger, || {}).unwrap();
         assert!(
             progress.lock().unwrap().contains(&100),
             "missing GUI progress"
