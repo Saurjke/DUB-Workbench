@@ -1,7 +1,7 @@
 //! Fixed documentation links, opened using the operating system's browser.
 fn guide_url(tool: &str) -> Option<&'static str> {
     match tool {
-        "eac3to" => Some("https://forum.doom9.org/showthread.php?t=125966"),
+        "eac3to" => Some("https://www.rationalqm.us/board/viewforum.php?f=18"),
         "ffmpeg" => Some("https://ffmpeg.org/documentation.html"),
         "qaac" => Some("https://github.com/nu774/qaac/wiki"),
         "mkvmerge" => Some("https://mkvtoolnix.download/doc/mkvmerge.html"),

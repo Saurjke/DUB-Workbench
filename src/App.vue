@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import {notify,notifyCount,notifyFinished,prepareCompletionSound} from './notifications';
+import LogToggle from './LogToggle.vue';
+import {notify,notifyCount,notifyFinished,prepareOperationSound} from './notifications';
 import {t as tr,locale,setLocale} from './i18n';
 
 import NotificationToast from './NotificationToast.vue';
@@ -10,7 +11,7 @@ import {toolNames,setupKey,shouldOfferSetup,cloneSetup,type SetupDraft,type Sett
 import HomePane from './HomePane.vue';
 import type HistoryPane from './HistoryPane.vue';
 const historyComponent=shallowRef<typeof HistoryPane|null>(null);
-import {cancelTabMotion,changeWithMotion,isCurrentNavigation,motionMode,type MotionMode} from './tabMotion';
+import {cancelTabMotion,changeWithMotion,isCurrentNavigation,motionMode} from './tabMotion';
 import ScriptButton from './ScriptButton.vue';
 import {themes,initialTheme,setTheme,initialAppearance,setAppearance,previewTheme,type Appearance} from './themes';
 import {Check,Layers,ExternalLink,Palette,Music,Github,ArrowUpRight,Sun,Moon,WandSparkles} from 'lucide-vue-next';
@@ -35,6 +36,7 @@ const subtitleIncoming=shallowRef<SubtitleTransfer|null>(null);
 const chapterPane=ref<InstanceType<typeof SubtitleSyncPane>|null>(null);
 const chapterIncoming=shallowRef<SubtitleTransfer|null>(null);
 import type AudioSyncPane from './AudioSyncPane.vue';
+import type {SyncSide} from './syncDialogPaths';
 const syncComponent=shallowRef<typeof AudioSyncPane|null>(null);
 const syncPane=ref<InstanceType<typeof AudioSyncPane>|null>(null);
 import type MuxPane from './MuxPane.vue';
@@ -43,7 +45,6 @@ const muxComponent=shallowRef<typeof MuxPane|null>(null),toolsComponent=shallowR
 const firstSetup=shouldOfferSetup(localStorage);
 const wizardOpen=ref(false),wizardDraft=shallowRef<SetupDraft|null>(null),wizardSaving=ref(false),wizardError=ref('');
 const motionPreference=ref(motionMode());
-function setMotion(value:string){motionPreference.value=value as MotionMode;localStorage.setItem('dub-tab-motion',value);notify('Настройки переходов сохранены');}
 type Engine='eac3to'|'ffmpeg'|'rawaac'|'rawmp3'|'qaac'|'copy';
 type Task={input:string;output:string;folder:string;name:string;delay:number;engine:Engine;warning:string|null};
 
@@ -96,6 +97,7 @@ const running=ref(false), scanning=ref(false), ready=ref(false), stopping=ref(fa
 let checkTimer:ReturnType<typeof setTimeout>|undefined;
 watch(checkResult,()=>{clearTimeout(checkTimer);if(checkResult.value)checkTimer=setTimeout(()=>checkResult.value=null,5000);});
 const done=ref(0), total=ref(0), logPanel=ref<HTMLElement|null>(null);
+const logExpanded=ref(true);
 const childBusy=ref(false),batchError=ref('');
 const appWorking=computed(()=>running.value||childBusy.value);
 watch(appWorking,async active=>{try{await getCurrentWindow().setProgressBar({status:active?ProgressBarStatus.Indeterminate:ProgressBarStatus.None});}catch{/* Taskbar progress is optional on unsupported platforms. */}});
@@ -115,6 +117,17 @@ const activeKind=computed(()=>operationByPage.value[page.value]==='delay'?undefi
 const batchActive=computed(()=>page.value==='delay'&&!activeKind.value);
 const toolPane=ref<InstanceType<typeof ToolsPane>|null>(null);
 const dragging=ref(false),dropError=ref('');
+type DropPosition={x:number;y:number};
+const dragSide=ref<SyncSide|null>(null),dragCount=ref(0);
+const pairedSyncDrop=computed(()=>page.value==='sync'&&syncPane.value?.mode==='simple'&&dragCount.value===2);
+function syncDropSide(position?:DropPosition):SyncSide|null{
+ // Tauri reports physical webview coordinates; CSS uses logical pixels.
+ if(!position||!Number.isFinite(position.x)||!Number.isFinite(position.y))return null;
+ const x=position.x/window.devicePixelRatio,y=position.y/window.devicePixelRatio;
+ if(x<0||y<0||x>=window.innerWidth||y>=window.innerHeight)return null;
+ return x<window.innerWidth/2?'reference':'target';
+}
+function resetDrag(){dragging.value=false;dragSide.value=null;dragCount.value=0;}
 const pageLoading=ref(false),pageLoadError=ref('');
 const moduleLoads=new Map<string,Promise<void>>();
 function loadPageModule(id:string,kind?:string):Promise<void>|undefined{
@@ -151,8 +164,11 @@ async function setOperation(kind:string){
 async function transferDelay(delay:number|(number|null)[]){
  const delays=Array.isArray(delay)?delay:[delay];
  if(!delays.length||!delays.every(value=>value===null||Number.isSafeInteger(value))||running.value||childBusy.value||page.value!=='sync')return;
- folderDelayList.value=delays.map(value=>value===null?'—':(value>0?'+':'')+String(value)).join('\n');
- folderTransferRevision.value++;notifyCount('Задержек передано',delays.length);
+ const nonzero=delays.filter(value=>value!==0);
+ folderDelayList.value=nonzero.map(value=>value===null?'—':(value>0?'+':'')+String(value)).join('\n');
+ folderTransferRevision.value++;
+ if(nonzero.length)notifyCount('Задержек передано',nonzero.length);
+ else notify('Нулевые задержки не требуют обработки');
  operationByPage.value.delay='folders';await goPage('delay');
 }
 function transferSubtitle(data:SubtitleTransfer){if(running.value||childBusy.value)return;subtitleIncoming.value=data;notifyCount('Задержек передано в Subtitle Sync',data.items.length);void goPage('subtitle');}
@@ -161,7 +177,7 @@ function selectSettingsTab(id:string){if(settingsTab.value!==id)changeWithMotion
 
 const canDrop=computed(()=>!wizardOpen.value&&!pageLoading.value&&ready.value&&!sectionBlocked.value&&!running.value&&!childBusy.value&&(batchActive.value||(page.value==='mux'&&muxPane.value?.canAcceptDrop)||(page.value==='sync'&&syncPane.value?.canAcceptDrop)||(page.value==='subtitle'&&subtitlePane.value?.canAcceptDrop)||(page.value==='chapter'&&chapterPane.value?.canAcceptDrop)||(!!activeKind.value&&!!toolPane.value)));
 const mainView=ref<HTMLElement|null>(null);
-watch(page,()=>{dragging.value=false;dropError.value='';error.value='';if(page.value==='settings')settingsTab.value='general';nextTick(()=>mainView.value?.scrollTo({top:0}));});
+watch(page,()=>{resetDrag();dropError.value='';error.value='';if(page.value==='settings')settingsTab.value='general';nextTick(()=>mainView.value?.scrollTo({top:0}));});
 // Versions are only displayed in Settings. Defer spawning external tools until then.
 watch([page,settingsTab],()=>{if(page.value==='settings'&&settingsTab.value==='general'&&!versionLoading.value&&ready.value&&toolNames.some((name,i)=>versionPaths.value[i]!==settings.value.tools[name]))void refreshVersions({...settings.value,tools:{...settings.value.tools}});});
 
@@ -253,6 +269,10 @@ function scheduleBatch(){
  },250);
 }
 watch(root,()=>{removed.clear();unchecked.clear();logs.value=[];search.value='';scheduleBatch();},{flush:'sync'});
+function rescanBatch(){
+ if(running.value||scanning.value||!root.value.trim())return;
+ removed.clear();unchecked.clear();logs.value=[];search.value='';scheduleBatch();
+}
 function setBatchSource(path:string){if(running.value)return;if(path===root.value){clearBatch();root.value=path;}else root.value=path;}
 async function selectFolder(){try{const path=await openRemembered(dialogKey('delay.batch.root'),{directory:true,multiple:false},root.value);if(typeof path==='string')setBatchSource(path);}catch(e){batchError.value=String(e);}}
 function removeTask(id:string){
@@ -260,10 +280,10 @@ function removeTask(id:string){
  removed.add(id);unchecked.delete(id);tasks.value=tasks.value.filter(t=>t.input!==id);selection.value=selection.value.filter(t=>t!==id);delete jobs.value[id];
  if(!tasks.value.length)clearBatch();notify('Файл удалён из очереди');
 }
-function handleDrop(paths:string[]){
- dragging.value=false;if(!canDrop.value)return;
+function handleDrop(paths:string[],position?:DropPosition){
+ const side=syncDropSide(position);resetDrag();if(!canDrop.value)return;
  if(page.value==='mux'){muxPane.value?.setSources(paths);return;}
- if(page.value==='sync'){syncPane.value?.setSources(paths);return;}
+ if(page.value==='sync'){if(side)syncPane.value?.setSources(paths,side);return;}
  if(page.value==='subtitle'){subtitlePane.value?.setSources(paths);return;}
  if(page.value==='chapter'){chapterPane.value?.setSources(paths);return;}
  if(paths.length!==1){dropError.value='Перетащите один файл или одну папку. Для пакетной обработки выберите папку.';return;}
@@ -276,7 +296,7 @@ function selectAll(){const ids=selectable.value.map(t=>t.input);if(allChecked.va
 function toggle(id:string){if(!tasks.value.some(t=>t.input===id&&!batchWarning(t)))return;if(selection.value.includes(id)){unchecked.add(id);selection.value=selection.value.filter(v=>v!==id);}else{unchecked.delete(id);selection.value=[...selection.value,id];}}
 function openWizard(){
  if(!ready.value||appWorking.value||wizardOpen.value||savingSettings.value||checkingTools.value||scanning.value||pageLoading.value)return;
- cancelTabMotion();dragging.value=false;wizardError.value='';
+ cancelTabMotion();resetDrag();wizardError.value='';
  wizardDraft.value=cloneSetup({settings:settings.value,appearance:appearance.value,locale:locale.value,motion:motionPreference.value,accent:theme.value,expert:expertMode.value});
  wizardOpen.value=true;
 }
@@ -309,7 +329,7 @@ async function finishWizard(draft:SetupDraft){
 async function save(){if(savingSettings.value||checkingTools.value)return;savingSettings.value=true;error.value='';try{await invoke('save_settings',{settings:settings.value});await refreshTools(true);notify('Настройки сохранены.');}catch(e){showError(e);}finally{savingSettings.value=false;}}
 async function start(){
  if(running.value||scanning.value||!ready.value||!selection.value.length||root.value.trim()!==scannedRoot.value||tasks.value.some(t=>selection.value.includes(t.input)&&!!batchWarning(t)))return;
- prepareCompletionSound();running.value=true;stopping.value=false;notify('Обработка запущена','info');batchError.value='';logs.value=[];jobs.value={};done.value=0;total.value=selection.value.length;
+ prepareOperationSound(()=>running.value&&!stopping.value);running.value=true;stopping.value=false;notify('Обработка запущена','info');batchError.value='';logs.value=[];jobs.value={};done.value=0;total.value=selection.value.length;
  try{await invoke('run_tasks',{root:scannedRoot.value,mode:batchMode.value,selected:selection.value,settings:settings.value});selection.value=selection.value.filter(id=>jobs.value[id]?.status!=='done');}
  catch(e){batchError.value=String(e);}finally{const stopped=stopping.value;running.value=false;stopping.value=false;notifyFinished(batchError.value||failures.value?'Обработка завершена с ошибками':stopped?'Обработка остановлена':complete.value===total.value?'Обработка завершена':'Обработка не завершена',batchError.value||failures.value?'error':stopped||complete.value!==total.value?'warning':'success',complete.value+' / '+total.value);}
 }
@@ -320,9 +340,10 @@ onMounted(async()=>{
  unlisten.push(await listen<Log>('dub-log',e=>{if(!running.value)return;logs.value.push(e.payload);if(logs.value.length>2000)logs.value.shift();nextTick(()=>{if(logPanel.value)logPanel.value.scrollTop=logPanel.value.scrollHeight;});}));
  unlisten.push(await listen<Job>('dub-job',e=>{if(!running.value)return;jobs.value[e.payload.input]=e.payload;done.value=e.payload.done;total.value=e.payload.total;}));
  // Native Tauri drag events carry absolute Windows Explorer paths (not browser filenames).
- unlisten.push(await listen<{paths:string[]}>('tauri://drag-enter',()=>{if(canDrop.value)dragging.value=true;}));
- unlisten.push(await listen('tauri://drag-leave',()=>{dragging.value=false;}));
- unlisten.push(await listen<{paths:string[]}>('tauri://drag-drop',e=>handleDrop(e.payload.paths)));
+ unlisten.push(await listen<{paths:string[];position:DropPosition}>('tauri://drag-enter',e=>{if(canDrop.value){dragging.value=true;dragCount.value=e.payload.paths.length;dragSide.value=syncDropSide(e.payload.position);}}));
+ unlisten.push(await listen<{position:DropPosition}>('tauri://drag-over',e=>{if(dragging.value&&canDrop.value)dragSide.value=syncDropSide(e.payload.position);}));
+ unlisten.push(await listen('tauri://drag-leave',resetDrag));
+ unlisten.push(await listen<{paths:string[];position:DropPosition}>('tauri://drag-drop',e=>handleDrop(e.payload.paths,e.payload.position)));
  settings.value={...settings.value,...await invoke<Settings>('load_settings')};await refreshTools();ready.value=true;if(firstSetup)openWizard();
  }catch(e){showError(e);}
 });
@@ -338,7 +359,7 @@ onBeforeUnmount(()=>{clearTimeout(checkTimer);scanRevision++;clearTimeout(scanTi
    <button class="nav github-link" :data-tooltip="tr('Открыть DUB Workbench на GitHub')" @click="openGithub"><Github :size="19"/> GitHub <ArrowUpRight :size="14" class="github-arrow"/></button>
    <button class="nav" :class="{active:page==='settings'}"  :disabled="running||childBusy" @click="goPage('settings')"><Gear :size="19"/> {{tr("Настройки")}}</button>
    <div class="sidebar-divider" role="separator"></div>
-   <button type="button" class="nav sidebar-version" :class="{active:page==='history'}" :aria-current="page==='history'?'page':undefined" :disabled="running||childBusy" :data-tooltip="tr('История обновлений')" @click="goPage('history')"><span>DUB Workbench · v0.3.64</span><ChevronRight :size="14"/></button>
+   <button type="button" class="nav sidebar-version" :class="{active:page==='history'}" :aria-current="page==='history'?'page':undefined" :disabled="running||childBusy" :data-tooltip="tr('История обновлений')" @click="goPage('history')"><span>DUB Workbench · v0.3.75</span><ChevronRight :size="14"/></button>
   </div>
  </aside>
  <main ref="mainView">
@@ -350,19 +371,19 @@ onBeforeUnmount(()=>{clearTimeout(checkTimer);scanRevision++;clearTimeout(scanTi
    <div v-if="batchActive&&batchError" class="alert error" role="alert"><AlertCircle :size="18"/><span>{{tr(batchError)}}</span><button class="ghost" @click="batchError=''">{{tr("Закрыть")}}</button></div>
    <div v-if="error&&(page==='settings'||!ready)" class="alert error" role="alert"><AlertCircle :size="18"/><span>{{tr(error)}}</span><button class="ghost" @click="error=''">{{tr("Закрыть")}}</button></div>
    <HomePane v-if="page==='home'" :tool-status="toolStatus" :ready="ready" @navigate="goPage($event)"/>
-   <component :is="historyComponent" v-else-if="page==='history'&&historyComponent&&!pageLoading" current="0.3.64"/>
+   <component :is="historyComponent" v-else-if="page==='history'&&historyComponent&&!pageLoading" current="0.3.75"/>
    <template v-else-if="batchActive">
     <div class="heading with-action"><div><h1 class="heading-icon tool-heading"><Clock :size="26"/> {{tr("Пакетная задержка")}}</h1></div><ScriptButton :kind="'delay_'+batchMode" :disabled="running"/></div><div class="tool-tabs operation-tabs"><button v-for="[id,label] in delayTabs" :key="id" :class="id==='delay'?'primary':'secondary'" :disabled="running" @click="setOperation(id)"><component :is="operationIcons[id]" :size="17"/> {{tr(label)}}</button></div>
     <ToolAvailabilityNotice v-if="ready" :missing="batchDependencies" :partial="!tasks.length||tasks.some(t=>!batchWarning(t))" @settings="goPage('settings')"/>
-    <section class="source panel"><div class="field"><label for="root">{{tr("Рабочая папка")}}</label><div class="source-row"><div class="path-input"><FolderInput :size="19"/><input id="root" v-model="root" :disabled="running" placeholder="D:\Audio\Release" /></div><button class="secondary" :disabled="running" @click="selectFolder"><FolderOpen :size="17"/> {{tr("Выбрать")}}</button><button class="secondary icon-button" :data-tooltip="tr('Очистить источник')" :aria-label="tr('Очистить источник')" :disabled="running||!root" @click="clearBatch();notify('Очередь очищена')"><X :size="18"/></button></div></div><div class="batch-mode-grid"><AppSelect :label="tr('Тип обработки')" v-model="batchFamily" :disabled="running" :options="[{value:'lossless',label:'Без перекодирования'},{value:'transcode',label:'Перекодирование'}]"/><AppSelect :label="tr('Способ обработки')" v-model="batchMode" :disabled="running" :options="batchMethods"/></div><div class="batch-mode-help"><div v-for="line in batchExplanation" :key="line" class="form-informer" :class="{'form-informer-success':line===batchCommonNote}">{{tr(line)}}</div></div></section>
+    <section class="source panel"><div class="field"><label for="root">{{tr("Рабочая папка")}}</label><div class="source-row"><div class="path-input"><FolderInput :size="19"/><input id="root" v-model="root" :disabled="running" placeholder="D:\Audio\Release" /></div><button class="secondary" :disabled="running" @click="selectFolder"><FolderOpen :size="17"/> {{tr("Выбрать")}}</button><button class="secondary icon-button" :aria-label="tr('Перепроверить папку')" :data-tooltip="tr('Перепроверить папку')" :disabled="running||scanning||!root.trim()" @click="rescanBatch"><RefreshCw :size="17" :class="{spinning:scanning}"/></button><button class="secondary icon-button" :data-tooltip="tr('Очистить источник')" :aria-label="tr('Очистить источник')" :disabled="running||!root" @click="clearBatch();notify('Очередь очищена')"><X :size="18"/></button></div></div><div class="batch-mode-grid"><AppSelect :label="tr('Тип обработки')" v-model="batchFamily" :disabled="running" :options="[{value:'lossless',label:'Без перекодирования'},{value:'transcode',label:'Перекодирование'}]"/><AppSelect :label="tr('Способ обработки')" v-model="batchMode" :disabled="running" :options="batchMethods"/></div><div class="batch-mode-help"><div v-for="line in batchExplanation" :key="line" class="form-informer" :class="{'form-informer-success':line===batchCommonNote}">{{tr(line)}}</div></div></section>
     <div class="stats"><div><span>{{tr("Файлы")}}</span><strong>{{tr(tasks.length)}}</strong><Files :size="20"/></div><div><span>{{tr("Папки")}}</span><strong>{{tr(folders)}}</strong><FolderOpen :size="20"/></div><div><span>{{tr("Выбрано")}}</span><strong>{{tr(selectedCount)}}</strong><CheckCircle2 :size="20"/></div><div><span>{{tr("Готово / ошибки")}}</span><strong>{{tr(complete)}} <small>/ {{tr(failures)}}</small></strong><Activity :size="20"/></div></div>
-    <section class="panel queue delay-queue"><div class="section-head delay-queue-head processing-queue-head"><h2>{{tr("Очередь обработки")}}</h2><span class="spacer"/><label class="search"><Search :size="16"/><input v-model="search" :placeholder="tr('Поиск по файлам')" :aria-label="tr('Поиск по файлам')"/></label><button class="secondary icon-button delay-clear" :aria-label="tr('Очистить')" :data-tooltip="tr('Очистить')" :disabled="running||(!root&&!tasks.length)" @click="clearBatch();notify('Очередь очищена')"><Trash2 :size="17"/></button><button v-if="running" class="secondary delay-start" :disabled="stopping" @click="stop"><Square :size="15"/> {{tr(stopping?'Остановка…':'Остановить')}}</button><button class="delay-start queue-run" :class="running||(ready&&!scanning&&selectedCount&&root.trim()===scannedRoot)?'primary':'secondary'" :data-processing="running?'true':undefined" :disabled="running||!ready||scanning||!selectedCount||root.trim()!==scannedRoot" @click="start"><RefreshCw v-if="running" :size="17" class="spinning"/><ChevronRight v-else :size="18"/> {{tr(running?'Обработка…':'Запустить обработку')}}</button></div>
+    <section class="panel queue delay-queue"><div class="section-head delay-queue-head processing-queue-head"><h2>{{tr("Очередь обработки")}}</h2><span class="spacer"/><label class="search"><Search :size="16"/><input v-model="search" :placeholder="tr('Поиск по файлам')" :aria-label="tr('Поиск по файлам')"/></label><button class="secondary icon-button delay-clear" :aria-label="tr('Очистить')" :data-tooltip="tr('Очистить')" :disabled="running||(!root&&!tasks.length)" @click="clearBatch();notify('Очередь очищена')"><Trash2 :size="17"/></button><button v-if="running" class="secondary delay-start queue-stop" :disabled="stopping" @click="stop"><Square :size="15"/> {{tr(stopping?'Остановка…':'Остановить')}}</button><button class="delay-start queue-run" :class="running||(ready&&!scanning&&selectedCount&&root.trim()===scannedRoot)?'primary':'secondary'" :data-processing="running?'true':undefined" :disabled="running||!ready||scanning||!selectedCount||root.trim()!==scannedRoot" @click="start"><RefreshCw v-if="running" :size="16" class="spinning"/><ChevronRight v-else :size="16"/> {{tr(running?'Обработка…':'Запустить обработку')}}</button></div>
      <div v-if="warnings.length" class="form-informer scan-warning" role="status">{{scanWarningText}}</div>
      <div class="table-wrap"><table class="processing-queue-table"><thead><tr><th class="check"><input type="checkbox" :checked="allChecked" :disabled="running||!selectable.length" :aria-label="tr('Выбрать все')" @change="selectAll"/></th><th>{{tr("Файл / папка")}}</th><th class="delay-value-col">{{tr("Задержка")}}</th><th class="delay-engine-col">{{tr("Движок")}}</th><th class="delay-state-col">{{tr("Статус")}}</th><th class="action-col"><span class="sr-only">{{tr("Удалить из очереди")}}</span></th></tr></thead><tbody><tr v-for="t in visible" :key="t.input"><td class="check"><input type="checkbox" :disabled="running||!!batchWarning(t)||jobs[t.input]?.status==='done'" :checked="selection.includes(t.input)" :aria-label="tr('Выбрать '+t.name)" @change="toggle(t.input)"/></td><td class="filename" :data-tooltip="t.input" :data-tooltip-sections="JSON.stringify([{heading:tr('Исходный'),text:t.input},{heading:tr('Результат'),text:t.output}])"><strong>{{t.name}}</strong></td><td><span class="delay" :class="{negative:t.delay<0}">{{tr(t.delay>0?'+':'')}}{{tr(t.delay)}} ms</span></td><td><span class="engine">{{tr(engineLabel[t.engine])}}</span></td><td><span :data-tooltip="tr(jobs[t.input]?.message||batchWarning(t)||'')" class="status" :class="jobs[t.input]?.status||(batchWarning(t)?'failed':'pending')">{{tr(jobs[t.input]?statusLabel[jobs[t.input].status]:batchWarning(t)||'Готов к запуску')}}</span></td><td class="action-col"><button class="ghost remove-row" :disabled="running||scanning" :aria-label="tr('Удалить из очереди '+t.name)" :data-tooltip="tr('Удалить из очереди')" @click="removeTask(t.input)"><X :size="17"/></button></td></tr></tbody></table>
      <div v-if="!visible.length" class="empty"><RefreshCw v-if="scanning" class="spinning" :size="34"/><FolderOpen v-else :size="34"/><strong>{{tr(scanning?'Поиск аудиофайлов…':search?'Ничего не найдено':root?'Нет подходящих файлов':'Выберите папку для обработки')}}</strong><span v-if="!scannedRoot&&!scanning">{{tr("Приложение покажет файлы, задержку и выбранный движок.")}}</span></div></div>
-     <div class="queue-footer"><span>{{tr(selectedCount)}} {{tr("выбрано ·")}} {{tr(tasks.length)}} {{tr("всего")}}<span v-if="total"> · {{tr(done)}} / {{tr(total)}} · {{tr(progress)}}%</span></span><span class="spacer"/><button v-if="running" class="secondary" :disabled="stopping" @click="stop"><Square :size="15"/> {{tr(stopping?'Остановка…':'Остановить')}}</button><button class="queue-run" :class="running||(ready&&!scanning&&selectedCount&&root.trim()===scannedRoot)?'primary':'secondary'" :data-processing="running?'true':undefined" :disabled="!ready||running||scanning||!selectedCount||root.trim()!==scannedRoot" @click="start"><RefreshCw v-if="running" :size="16" class="spinning"/><ChevronRight v-else :size="16"/> {{tr(running?'Обработка…':'Запустить обработку')}}</button></div>
+     <div class="queue-footer"><span>{{tr(selectedCount)}} {{tr("выбрано ·")}} {{tr(tasks.length)}} {{tr("всего")}}<span v-if="total"> · {{tr(done)}} / {{tr(total)}} · {{tr(progress)}}%</span></span><span class="spacer"/><button v-if="running" class="secondary queue-stop" :disabled="stopping" @click="stop"><Square :size="15"/> {{tr(stopping?'Остановка…':'Остановить')}}</button><button class="queue-run" :class="running||(ready&&!scanning&&selectedCount&&root.trim()===scannedRoot)?'primary':'secondary'" :data-processing="running?'true':undefined" :disabled="!ready||running||scanning||!selectedCount||root.trim()!==scannedRoot" @click="start"><RefreshCw v-if="running" :size="16" class="spinning"/><ChevronRight v-else :size="16"/> {{tr(running?'Обработка…':'Запустить обработку')}}</button></div>
     </section>
-    <section v-if="expertMode" class="panel log"><div class="section-head"><Terminal :size="19"/><h2>{{tr("Журнал выполнения")}}</h2><span class="spacer"/><span class="muted">{{tr(done)}} / {{tr(total)}} · {{tr(progress)}}%</span></div><progress :value="done" :max="total||1"/><div ref="logPanel" class="log-lines" role="log" :aria-label="tr('Журнал выполнения')"><span v-if="!logs.length" class="muted">{{tr("Ожидание запуска…")}}</span><div v-for="(l,i) in logs" :key="i" :class="{err:l.error}">{{tr(l.message)}}</div></div></section>
+    <section v-if="expertMode" class="panel log"><div class="section-head"><Terminal :size="19"/><h2>{{tr("Журнал выполнения")}}</h2><span class="spacer"/><span class="muted">{{tr(done)}} / {{tr(total)}} · {{tr(progress)}}%</span><LogToggle v-model="logExpanded"/></div><progress v-show="logExpanded" :value="done" :max="total||1"/><div v-show="logExpanded" ref="logPanel" class="log-lines" role="log" :aria-label="tr('Журнал выполнения')"><span v-if="!logs.length" class="muted">{{tr("Ожидание запуска…")}}</span><div v-for="(l,i) in logs" :key="i" :class="{err:l.error}">{{tr(l.message)}}</div></div></section>
     <OperationHelp :description="tr('Задержка берётся из имени каждой непосредственной подпапки; оригиналы не изменяются.')" :steps="['Разложите файлы по папкам с задержкой, например +120, -157ms или 0.','Выберите или перетащите родительскую папку — очередь заполнится автоматически.','Проверьте задержки и отметьте файлы; запустите обработку. Результаты с -new появятся в рабочей папке.','Выберите тип обработки и подходящий метод до запуска. Список поддерживаемых форматов и ограничения показаны под переключателями.']"/>
    </template>
    <template v-else-if="page==='settings'">
@@ -389,7 +410,7 @@ onBeforeUnmount(()=>{clearTimeout(checkTimer);scanRevision++;clearTimeout(scanTi
      <section class="panel preferences"><h2><Music :size="18"/> QAAC</h2><div class="audio-settings-grid qaac-settings-grid"><div class="pref-row"><label for="quality">{{tr("TVBR по умолчанию:")}} {{tr(settings.qaac_quality)}}</label><input id="quality" :style="{'--range-fill':(settings.qaac_quality/127*100)+'%'}" type="range" min="0" max="127" v-model.number="settings.qaac_quality"/></div><AppSelect :label="tr('Качество кодировщика QAAC')" :model-value="String(settings.qaac_encoder_quality)" :options="[{value:'0',label:'0 · Быстро'},{value:'1',label:'1 · Баланс'},{value:'2',label:'2 · Максимум'}]" @update:model-value="settings.qaac_encoder_quality=Number($event)"/></div><div class="form-informer">{{tr("TVBR используется при задержке M4A и как значение по умолчанию при выборе TVBR. Качество алгоритма — для всех операций QAAC. FFmpeg декодирует вход в PCM, QAAC кодирует AAC в M4A. Нужен Apple CoreAudioToolbox соответствующей разрядности; рекомендуется QAAC 2.87+ (исправления длинных путей и зависаний на FLAC), предпочтительно 2.89. Обновление QAAC само по себе не требует изменения TVBR или битрейта.")}}</div></section>
      <section class="panel preferences"><h2><Music :size="18"/> FFmpeg</h2><div class="audio-settings-grid"><div class="pref-row"><label for="mp3-quality">MP3 VBR: {{tr(settings.mp3_quality)}} {{tr("(0 — наилучшее)")}}</label><input id="mp3-quality" type="range" min="0" max="9" v-model.number="settings.mp3_quality" :style="{'--range-fill':(settings.mp3_quality/9*100)+'%'}"/></div><div class="pref-row"><label for="vorbis-quality">OGG Vorbis: {{tr(settings.vorbis_quality)}} {{tr("(10 — наилучшее)")}}</label><input id="vorbis-quality" type="range" min="0" max="10" v-model.number="settings.vorbis_quality" :style="{'--range-fill':(settings.vorbis_quality/10*100)+'%'}"/></div><AppSelect :label="tr('Битрейт AAC / AC3 по умолчанию, кбит/с')" :model-value="String(settings.ffmpeg_bitrate)" :options="[32,40,48,56,64,80,96,112,128,160,192,224,256,320,384,448,512,576,640].map(n=>({value:String(n),label:String(n)}))" @update:model-value="settings.ffmpeg_bitrate=Number($event)"/><label class="pref-row">{{tr("AAC VBR по умолчанию (1–5)")}}<input type="number" min="1" max="5" v-model.number="settings.ffmpeg_aac_quality" placeholder="2"/></label></div><div class="form-informer">{{tr("MP3 и OGG используют указанные качества при ненулевой задержке. Битрейт и AAC VBR — начальные значения кодирования, ручной выбор имеет приоритет.")}}</div></section>
     </template>
-    <section v-else class="panel preferences"><h2><Palette :size="18"/> {{tr("Внешний вид")}}</h2><div class="appearance-toggle"><button :class="appearance==='dark'?'primary':'secondary'" :aria-pressed="appearance==='dark'" @click="changeAppearance('dark')"><Moon :size="18"/> {{tr("Тёмная")}}</button><button :class="appearance==='light'?'primary':'secondary'" :aria-pressed="appearance==='light'" @click="changeAppearance('light')"><Sun :size="18"/> {{tr("Светлая")}}</button></div><AppSelect :label="tr('Плавные переходы')" :model-value="motionPreference" :options="[{value:'on',label:'Включены'},{value:'system',label:'Как в системе'},{value:'off',label:'Выключены'}]" @update:model-value="setMotion"/><h2>{{tr("Акцентный цвет")}}</h2><div class="theme-swatches"><button v-for="t in themes" :key="t.id" class="theme-swatch" :style="{'--swatch':appearance==='dark'?t.color:t.light}" :aria-label="tr(t.name)" :data-tooltip="tr(t.name)" :aria-pressed="theme===t.id" @click="theme=setTheme(t.id);notify('Акцентный цвет сохранён')"><Check v-if="theme===t.id" :size="19" :stroke-width="2.5"/></button></div><div class="form-informer">{{tr("В каждой теме своя палитра. Цвет и режим сохраняются для следующего запуска.")}}</div></section>
+    <section v-else class="panel preferences"><h2><Palette :size="18"/> {{tr("Внешний вид")}}</h2><div class="appearance-toggle"><button :class="appearance==='dark'?'primary':'secondary'" :aria-pressed="appearance==='dark'" @click="changeAppearance('dark')"><Moon :size="18"/> {{tr("Тёмная")}}</button><button :class="appearance==='light'?'primary':'secondary'" :aria-pressed="appearance==='light'" @click="changeAppearance('light')"><Sun :size="18"/> {{tr("Светлая")}}</button></div><h2>{{tr("Акцентный цвет")}}</h2><div class="theme-swatches"><button v-for="t in themes" :key="t.id" class="theme-swatch" :style="{'--swatch':appearance==='dark'?t.color:t.light}" :aria-label="tr(t.name)" :data-tooltip="tr(t.name)" :aria-pressed="theme===t.id" @click="theme=setTheme(t.id);notify('Акцентный цвет сохранён')"><Check v-if="theme===t.id" :size="19" :stroke-width="2.5"/></button></div><div class="form-informer">{{tr("В каждой теме своя палитра. Цвет и режим сохраняются для следующего запуска.")}}</div></section>
     <div class="save settings-save"><button class="primary" :disabled="running||checkingTools||savingSettings||!ready" @click="save"><RefreshCw v-if="savingSettings" class="spinning" :size="16"/>{{tr(savingSettings?'Сохранение…':'Сохранить настройки')}}</button></div>
    </template>
    <template v-if="sectionBlocked&&!pageLoading"><div class="heading"><h1 class="heading-icon"><component :is="page==='mux'?Layers:Activity" :size="26"/> {{tr(pageTitle)}}</h1></div><ToolAvailabilityNotice v-if="ready" :missing="sectionHealth.missing" @settings="goPage('settings')"/><div v-else class="panel section-loading"><RefreshCw class="spinning" :size="20"/> {{tr('Проверка путей…')}}</div></template>
@@ -402,7 +423,16 @@ onBeforeUnmount(()=>{clearTimeout(checkTimer);scanRevision++;clearTimeout(scanTi
  </main>
  <SetupWizard v-if="wizardOpen&&wizardDraft" :initial="wizardDraft" :saving="wizardSaving" :save-error="wizardError" @cancel="closeWizard" @preview="previewWizardTheme" @finish="finishWizard"/>
  <NotificationToast/>
- <div v-if="dragging&&canDrop" class="drop-overlay" aria-live="polite"><div><Upload :size="36"/><strong>{{tr(batchActive?'Отпустите папку':'Отпустите файл или папку')}}</strong><span>{{tr("Источник будет добавлен в текущую операцию")}}</span></div></div>
+ <div v-if="dragging&&canDrop&&page==='sync'" class="drop-overlay sync-drop-overlay" aria-live="polite">
+  <div v-for="side in (['reference','target'] as const)" :key="side" class="sync-drop-half">
+   <div class="sync-drop-zone" :class="{active:pairedSyncDrop||dragSide===side}" :data-side="side">
+    <Upload :size="36"/>
+    <strong>{{tr(side==='reference'?'Оригинал':'Сравниваемая дорожка')}}</strong>
+    <span>{{tr(pairedSyncDrop?(side==='reference'?'Первый файл':'Второй файл'):syncPane?.mode==='batch'?'Перетащите папку сюда':'Перетащите файл сюда')}}</span>
+   </div>
+  </div>
+ </div>
+ <div v-else-if="dragging&&canDrop" class="drop-overlay" aria-live="polite"><div><Upload :size="36"/><strong>{{tr(batchActive||page==='mux'&&muxPane?.droppingDestination?'Отпустите папку':'Отпустите файл или папку')}}</strong><span>{{tr(page==='mux'&&muxPane?.droppingDestination?'Папка будет выбрана для сохранения результата':"Источник будет добавлен в текущую операцию")}}</span></div></div>
 </div>
 </template>
 

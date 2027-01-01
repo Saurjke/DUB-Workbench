@@ -1,6 +1,6 @@
 [package]
 name = "dub-workbench"
-version = "0.3.64"
+version = "0.3.75"
 edition = "2021"
 license = "MIT"
 [lib]
@@ -21,7 +21,7 @@ quick-xml = "=0.42.0"
 tempfile = "3"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_Globalization"] }
 
 
 # Based on BeautifulRust's application-oriented checks (see RUST-REVIEW.md).

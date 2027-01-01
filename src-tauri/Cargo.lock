@@ -631,7 +631,7 @@ dependencies = [
 
 [[package]]
 name = "dub-workbench"
-version = "0.3.64"
+version = "0.3.75"
 dependencies = [
  "quick-xml",
  "regex",

@@ -23,8 +23,11 @@ init=init.replace("if(cmd==='load_settings')", """
     {time_ms:1130960,delay_ms:-992,score:.86,fine:true,accepted:true,waveform:true,previous_delay_ms:-15680},
     {time_ms:1342440,delay_ms:-990,score:.968,fine:true,accepted:true}
    ]};
+   if(window.syncMode==='cut-model')return {method:'spectral',status:'variable',delay_ms:null,provisional_delay_ms:null,before_delay_ms:null,tempo:null,fps:null,linearity:null,score:.88,precision_ms:null,spread_ms:40,reference_ms:1422000,target_ms:1418000,points:[{time_ms:8000,delay_ms:70,score:.9,fine:false,accepted:true},{time_ms:500000,delay_ms:70,score:.9,fine:false,accepted:true},{time_ms:800000,delay_ms:110,score:.9,fine:false,accepted:true},{time_ms:1300000,delay_ms:110,score:.9,fine:false,accepted:true}]};
+   if(window.syncMode==='fps-spectral')return {method:'spectral',spectral_attempted:true,status:'drift',delay_ms:-3040,before_delay_ms:-3030,tempo:1000/1001,fps:'24 → 23.976',linearity:.9998,score:.88,precision_ms:20,spread_ms:10,reference_ms:1650000,target_ms:1651300,points:[{time_ms:8000,delay_ms:-3022,score:.9,fine:false,accepted:true},{time_ms:825000,delay_ms:-2206,score:.9,fine:false,accepted:true},{time_ms:1608000,delay_ms:-1424,score:.9,fine:false,accepted:true}]};
    if(window.syncMode==='drift')return {status:'drift',delay_ms:1441,before_delay_ms:1452,tempo:1.0073949,fps:null,linearity:.9998,score:.89,precision_ms:5,spread_ms:5,reference_ms:95000,target_ms:92000,points:[{time_ms:10000,delay_ms:1378,score:.91,fine:true,accepted:true},{time_ms:50000,delay_ms:1082,score:.87,fine:true,accepted:true}]};
    if(window.syncMode==='uncertain')return {status:'uncertain',delay_ms:null,before_delay_ms:null,tempo:null,fps:null,score:0,precision_ms:null,spread_ms:null,reference_ms:95000,target_ms:92000,points:[]};
+   if(window.syncMode==='zero')return {status:'constant',delay_ms:-0,before_delay_ms:0,tempo:1,fps:null,linearity:null,score:.98,precision_ms:1,spread_ms:0,reference_ms:95000,target_ms:95000,points:[{time_ms:10000,delay_ms:0,score:.98,fine:true,accepted:true}]};
    return {status:'constant',delay_ms:1452,before_delay_ms:1452,tempo:1,fps:null,score:.89,precision_ms:1,spread_ms:2,reference_ms:95000,target_ms:92000,points:[{time_ms:10000,delay_ms:1452,score:.91,fine:true,accepted:true},{time_ms:50000,delay_ms:1451,score:.87,fine:true,accepted:true}]};
  }
  if(cmd==='cancel_tasks')return null;
@@ -43,7 +46,10 @@ try:
         page.goto("http://127.0.0.1:4178")
         page.locator(".sidebar").get_by_role("button",name="Audio Sync",exact=True).click()
         analyze=page.get_by_role("button",name="Анализ",exact=True)
-        expect(page.locator(".sync-actions .form-informer")).to_contain_text("Анализ без изменения исходных файлов")
+        expect(page.locator(".sync-actions .form-informer")).to_have_count(0)
+        expect(page.locator(".sync-actions .sync-method-options")).to_be_visible()
+        page.locator(".sync-actions .sync-method-options").get_by_role("button",name="Автоматический").hover()
+        expect(page.locator("#dub-tooltip")).to_contain_text("Спектральная перепроверка")
         expect(analyze).to_be_disabled()
         page.locator("#sync-reference").fill("D:/original.mkv")
         page.locator("#sync-target").fill("D:/dub.mka")
@@ -115,6 +121,12 @@ try:
         page.get_by_role("button",name="Передать в список задержек").click()
         expect(entry).to_have_value("+1452")
         page.locator(".sidebar").get_by_role("button",name="Audio Sync",exact=True).click()
+        page.evaluate("window.syncMode='zero'")
+        analyze.click()
+        expect(page.locator(".sync-hero strong")).to_have_text("0 мс")
+        page.get_by_role("button",name="Передать в список задержек").click()
+        expect(page.locator("#folder-delay-list")).to_have_value("")
+        page.locator(".sidebar").get_by_role("button",name="Audio Sync",exact=True).click()
         page.get_by_role("button",name="Очистить всё").click()
         expect(page.locator("#sync-reference")).to_have_value("")
         expect(page.locator("#sync-target")).to_have_value("")
@@ -135,6 +147,9 @@ try:
             analyze.click()
             expect(page.locator(".sync-hero strong")).to_contain_text("994")
             expect(page.locator(".sync-dot.outlier")).to_have_count(1)
+            expect(page.locator(".sync-constant-model")).to_have_count(1)
+            expect(page.locator(".sync-speed-model")).to_have_count(0)
+            expect(page.locator(".sync-residual-dot")).to_have_count(9)
             assert page.locator(".sync-plot polyline").get_attribute("points").count(" ")==8
             page.locator(".sync-dot.outlier").hover()
             expect(page.get_by_role("tooltip")).to_contain_text("797")
@@ -152,6 +167,46 @@ try:
         expect(page.get_by_text("Нестандартный темп",exact=True)).to_be_visible()
         expect(page.get_by_text("R² 0.9998",exact=False)).to_be_visible()
         expect(page.get_by_role("button",name="Передать в список задержек")).to_be_enabled()
+        page.evaluate("window.syncMode='fps-spectral'")
+        analyze.click()
+        expect(page.get_by_text("24 → 23.976",exact=True)).to_be_visible()
+        expect(page.get_by_text("atempo 0.9990010",exact=False)).to_be_visible()
+        expect(page.get_by_text("Изменение скорости подтверждено независимыми спектральными замерами",exact=False)).to_be_visible()
+        expect(page.locator('.sync-hero strong')).to_contain_text('3 040')
+        expect(page.locator('.sync-constant-model')).to_have_count(1)
+        expect(page.locator('.sync-speed-model')).to_have_count(1)
+        expect(page.locator('.sync-residual-line')).to_have_count(1)
+        expect(page.locator('.sync-residual-dot')).to_have_count(3)
+        assert page.locator('.sync-speed-model').get_attribute('y1')!=page.locator('.sync-speed-model').get_attribute('y2')
+        page.evaluate("window.syncMode='cut-model'")
+        analyze.click()
+        expect(page.get_by_text('Перепады между замерами',exact=False)).to_be_visible()
+        expect(page.locator('.sync-constant-model')).to_have_count(0)
+        expect(page.locator('.sync-speed-model')).to_have_count(0)
+        expect(page.locator('.sync-residual-dot')).to_have_count(3)
+        expect(page.locator('.sync-residual-heading small')).to_contain_text('40')
+        # Hover anywhere within the plot with no delayed global tooltip.
+        residual=page.locator('.sync-residual-plot')
+        residual.scroll_into_view_if_needed()
+        rect=residual.bounding_box()
+        page.mouse.move(rect['x']+rect['width']*800000/1422000,rect['y']+rect['height']*.8)
+        tip=residual.locator('.sync-residual-tooltip')
+        expect(tip).to_be_visible(timeout=250)
+        expect(tip).to_contain_text('00:13:20.000')
+        expect(tip).to_contain_text('+40 мс')
+        expect(residual.locator('.sync-crosshair')).to_be_visible()
+        expect(residual.locator('.sync-residual-dot.active')).to_have_count(1)
+        pos=tip.bounding_box()
+        assert pos['y']<rect['y'] and pos['y']>=0 and pos['x']>=rect['x'],(pos,rect)
+        page.mouse.move(rect['x']+rect['width']*1300000/1422000,rect['y']+rect['height']*.8)
+        expect(tip).to_contain_text('00:21:40.000',timeout=250)
+        page.mouse.move(10,10)
+        expect(tip).to_have_count(0,timeout=250)
+        residual.locator('.sync-residual-dot').first.focus()
+        expect(tip).to_be_visible(timeout=250)
+        expect(tip).to_contain_text('00:08:20.000')
+        page.locator('.sync-plot .sync-dot').first.focus()
+        expect(tip).to_have_count(0)
         page.evaluate("window.syncMode='uncertain'")
         analyze.click()
         expect(page.locator(".sync-hero strong")).to_contain_text("Не определена")
@@ -177,18 +232,20 @@ try:
         expect(page.locator(".sidebar-divider")).to_have_count(1)
         def geometry():
             return version_button.evaluate("""e=>({height:e.getBoundingClientRect().height, width:e.getBoundingClientRect().width, font:getComputedStyle(e).fontSize, text:e.querySelector('span').getBoundingClientRect().toJSON()})""")
+        # Hover itself scrolls an offscreen sidebar item into view in Chromium.
+        version_button.scroll_into_view_if_needed()
         normal=geometry()
         assert abs(normal["height"]-settings_button.bounding_box()["height"])<1
         assert abs(normal["width"]-settings_button.bounding_box()["width"])<1
         assert normal["font"]==settings_button.evaluate("e=>getComputedStyle(e).fontSize")
         version_button.hover()
-        assert normal==geometry()
+        assert normal==geometry(),(normal,geometry())
         divider=page.locator(".sidebar-divider").bounding_box()
         settings=settings_button.bounding_box()
         assert abs(divider["y"]-(settings["y"]+settings["height"])-12)<1
         assert abs(version_button.bounding_box()["y"]-(divider["y"]+divider["height"])-12)<1
         version_button.click()
-        assert normal==geometry()
+        assert normal==geometry(),(normal,geometry())
         expect(page.get_by_role("heading",name="История обновлений",exact=True)).to_be_visible()
         expect(page.locator(".history-release").first).to_contain_text("v"+__import__("json").loads((root/"package.json").read_text(encoding="utf8"))["version"])
         expect(page.locator(".history-release.current")).to_have_count(1)

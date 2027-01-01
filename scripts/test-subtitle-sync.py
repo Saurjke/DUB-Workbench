@@ -56,6 +56,9 @@ try:
   expect(page.locator(".batch-total-progress")).to_have_text("2 / 2 · 100%",timeout=15000)
   page.get_by_role("button",name="Передать в Subtitle Sync").click()
   expect(page.get_by_role("tab",name="Пакетное исправление")).to_have_attribute("aria-selected","true")
+  expect(page.locator(".source-row").get_by_role("button",name="Папка",exact=True)).to_be_visible()
+  expect(page.locator(".source-row").get_by_role("button",name="Файлы",exact=True)).to_have_count(0)
+  expect(page.locator(".source-row").get_by_role("button",name="Файл",exact=True)).to_have_count(0)
   page.locator("#subtitle-source").fill("F:/subs")
   page.locator("#subtitle-source").press("Enter")
   rows=page.locator(".subtitle-table tbody tr")
@@ -91,6 +94,8 @@ try:
   result=page.evaluate("window.__requests.filter(r=>r.cmd==='subtitle_sync_shift').map(r=>r.args)")
   assert len(result)==2 and result[0]['delay']==-569 and result[1]['delay']==-994,result
   page.get_by_role("tab",name="Простое исправление").click()
+  expect(page.locator(".source-row").get_by_role("button",name="Файл",exact=True)).to_be_visible()
+  expect(page.locator(".source-row").get_by_role("button",name="Папка",exact=True)).to_have_count(0)
   page.locator("#subtitle-source").fill("F:/subs/Simple 01.ass")
   page.locator("#subtitle-source").press("Enter")
   expect(rows).to_have_count(1)

@@ -80,7 +80,7 @@ fn probe(tool: &str, path: &str) -> Option<String> {
     output.seek(SeekFrom::Start(0)).ok()?;
     let mut bytes = Vec::new();
     output.take(65_536).read_to_end(&mut bytes).ok()?;
-    parse(tool, &String::from_utf8_lossy(&bytes))
+    parse(tool, &crate::tool_output::decode(&bytes))
 }
 
 pub(crate) fn eac3to_version_at_least(version: &str, minimum: (u32, u32)) -> bool {

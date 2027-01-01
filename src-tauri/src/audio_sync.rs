@@ -39,7 +39,7 @@ pub(crate) fn streams(ffmpeg: &str, path: &str) -> Result<Vec<AudioStream>, Stri
         .output()
         .map_err(|e| e.to_string())?;
     // FFmpeg deliberately returns nonzero when no output is specified.
-    let log = String::from_utf8_lossy(&out.stderr);
+    let log = crate::tool_output::decode(&out.stderr);
     let re =
         Regex::new(r"(?m)^\s*Stream #0:(\d+)(?:\[[^\]]+\])?(?:\([^\r\n]*?\))?: Audio: ([^\r\n]+)")
             .map_err(|e| e.to_string())?;
@@ -143,7 +143,7 @@ fn decode_feature(
                 log.extend_from_slice(&buf[..n]);
             }
         }
-        String::from_utf8_lossy(&log).into_owned()
+        crate::tool_output::decode(&log).into_owned()
     });
     let worker = thread::spawn(move || -> Result<Vec<i16>, String> {
         let mut reader = BufReader::with_capacity(64 * 1024, stdout);
@@ -203,7 +203,7 @@ pub(crate) struct Point {
     previous_delay_ms: Option<i64>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct ResultReport {
     #[serde(default)]
     pub(crate) cached: bool,
@@ -445,7 +445,60 @@ fn measure(
             out.push(p);
         }
     }
+    validate_distant_matches(a,b,&mut out,ratio,cancel)?;
     Ok(out)
+}
+
+// Broad energy searches can align unrelated scenes with similar dynamics.
+// Require independent time-local evidence before an isolated, distant peak
+// can contradict the distributed refined anchors. Preserve unverified peaks
+// as diagnostics, not accepted measurements.
+fn validate_distant_matches(
+    a: &Envelope, b: &Envelope, points: &mut [Point], ratio: f64,
+    cancel: &AtomicBool,
+) -> Result<(), String> {
+    let residual = |p: &Point| p.delay_ms as f64 - (1.0-ratio)*p.time_ms as f64;
+    let fine: Vec<_> = points.iter().filter(|p| p.accepted && p.fine).collect();
+    if fine.len() < 3 { return Ok(()); }
+    let seed = fine.iter().max_by_key(|p| fine.iter().filter(|q|
+        (residual(p)-residual(q)).abs() <= 65.).count()).unwrap();
+    let anchors: Vec<_> = fine.iter().filter(|p| (residual(p)-residual(seed)).abs()<=65.).collect();
+    if anchors.len()<3 || anchors.len()*2<fine.len()
+        || anchors.last().unwrap().time_ms-anchors.first().unwrap().time_ms < a.fine.len() as i64*2/5 {
+        return Ok(());
+    }
+    let offset = med(anchors.iter().map(|p|residual(p)).collect());
+    for p in points.iter_mut() {
+        cancelled(cancel)?;
+        let expected = ((1.-ratio)*p.time_ms as f64+offset).round() as i64;
+        if !p.accepted || p.fine || p.delay_ms.abs_diff(expected)<=2000 { continue; }
+        let distant = p.delay_ms;
+        // Two separate windows around the suspect position must independently
+        // corroborate a distant alignment. Check its own hypothesis, too.
+        let check = |hint: i64, shift: i64| -> Option<Point> {
+            let time = p.time_ms+shift;
+            let width=60usize;
+            if time<1200 || time+1200>a.fine.len() as i64 { return None; }
+            let start=(time as usize/COARSE_MS).saturating_sub(width/2);
+            let actual_hint=(hint as f64-(1.-ratio)*p.time_ms as f64).round() as i64;
+            point_with_hint(a,b,start,width,ratio,15,Some(actual_hint)).filter(|q|q.accepted&&q.fine&&q.score>=0.60
+                && (residual(q)-(hint as f64-(1.-ratio)*p.time_ms as f64)).abs()<=65.)
+        };
+        if check(distant,-3500).is_some() && check(distant,3500).is_some() { continue; }
+        // Keep the original value visible as a rejected candidate, but use
+        // the refined local measurement if backed by a separate nearby window.
+        if let Some(mut q)=check(expected,0) {
+            if check(expected,-3500).is_some() || check(expected,3500).is_some() {
+                q.time_ms=p.time_ms;
+                q.previous_delay_ms=Some(distant);
+                *p=q;
+                continue;
+            }
+        }
+        p.accepted=false;
+        p.outlier=true;
+    }
+    Ok(())
 }
 
 #[derive(Debug)]
@@ -763,6 +816,33 @@ fn conflicting_measurements(points: &[Point]) -> bool {
                 .any(|q| p.delay_ms.abs_diff(q.delay_ms) > if p.fine && q.fine { 40 } else { 130 })
         })
 }
+// A known clock ratio must be supported by original, independently measured
+// fine anchors before a guided search. Duration alone is never evidence.
+fn known_speed_seed(points: &[Point], len: usize, ratio: f64) -> Option<f64> {
+    if (1.0-ratio).abs()*(len as f64) < 120.0 { return None; }
+    let fine: Vec<_> = points.iter().filter(|p| p.accepted && p.fine).collect();
+    let residual = |p: &Point| p.delay_ms as f64-(1.0-ratio)*p.time_ms as f64;
+    let seed = fine.iter().max_by_key(|p| fine.iter().filter(|q| (residual(p)-residual(q)).abs()<=45.).count())?;
+    let group: Vec<_> = fine.iter().filter(|p| (residual(p)-residual(seed)).abs()<=45.).collect();
+    if group.len()<3 || group.len()*5<fine.len()*3 {return None;}
+    let center=med(group.iter().map(|p|residual(p)).collect());
+    let anchors:Vec<_>=points.iter().filter(|p|p.accepted&&(residual(p)-center).abs()<=if p.fine {45.} else {100.}).collect();
+    if anchors.len()<4 || anchors.last()?.time_ms-anchors.first()?.time_ms < len as i64/2 {return None;}
+    Some(center)
+}
+
+#[cfg(test)]
+#[test]
+fn speed_hypothesis_ignores_distant_false_matches_but_not_constant_audio() {
+    let ratio=1000./1001.; let len=1_650_000; let offset=-3034.;
+    let mut points:Vec<_>=(0..13).map(|i| {let time_ms=80_000+i*123_000;
+        Point{time_ms,delay_ms:(offset+(1.-ratio)*time_ms as f64).round() as i64,score:0.9,fine:true,accepted:true,outlier:false,waveform:false,previous_delay_ms:None}}).collect();
+    for i in [2,5,9] {points[i].delay_ms=120_000;points[i].fine=false;}
+    assert!((known_speed_seed(&points,len,ratio).unwrap()-offset).abs()<2.);
+    for p in &mut points {p.delay_ms=-20;p.fine=true;}
+    assert!(known_speed_seed(&points,len,ratio).is_none());
+}
+
 fn report(
     a: &Envelope,
     b: &Envelope,
@@ -788,8 +868,13 @@ fn report(
         return Ok(result);
     }
     let constant = constant_fit(&points, len);
-    let mut verified = constant.is_some();
+    let mut verified = constant.is_some() && !points.iter().any(|p| p.outlier);
     let mut model = constant.or_else(|| fit(&points, 1.0, len, false));
+    if constant_fit(&points, len).is_some() && points.iter().any(|p| p.outlier) {
+        let mut r = finish_report(points, model, false, len, a.fine.len(), b.fine.len());
+        if let Some(f) = constant_fit(&r.points, len) { r.provisional_delay_ms = Some((-f.offset).round() as i64); }
+        return Ok(r);
+    }
     if !verified {
         // Discover arbitrary clock ratios from real local matches. Duration alone
         // is only a hypothesis: an intro, cut or different ending changes it too.
@@ -826,7 +911,7 @@ fn report(
             progress((68 + i as u8 * 3).min(95), "Проверка скорости и FPS");
             let alt = measure(a, b, ratio, margin, 150, cancel)?;
             if let Some(f) = fit(&alt, ratio, len, false) {
-                let good = confirmed(&alt, &f, len);
+                let good = confirmed(&alt, &f, len) && !alt.iter().any(|p| p.outlier);
                 let current_good =
                     verified && model.as_ref().is_some_and(|m| confirmed(&points, m, len));
                 let better = model.as_ref().is_none_or(|m| {
@@ -855,6 +940,19 @@ fn report(
                 }
             }
         }
+    }
+    if !verified {
+        validate_distant_matches(a,b,&mut points,1.0,cancel)?;
+        // An unconfirmed tempo hypothesis must not make unrelated, minute-scale
+        // coarse matches look like confirmed discontinuities.
+        if let Some(f)=constant_fit(&points,len) {
+            let unresolved=points.iter().any(|p| p.outlier);
+            let delay=(-f.offset).round() as i64;
+            let mut r=finish_report(points,Some(f),!unresolved,len,a.fine.len(),b.fine.len());
+            if unresolved {r.provisional_delay_ms=Some(delay);}
+            return Ok(r);
+        }
+        model=fit(&points,1.0,len,false);
     }
     Ok(finish_report(
         points,
@@ -939,7 +1037,7 @@ fn recover_constant(
             .into_iter()
             .any(|p| p.accepted && p.fine && !agrees(p, center));
         let preferred = choose(m, s, center);
-        if !fine_conflict && (!conflicting || preferred.as_ref().is_some_and(|p| p.fine)) {
+        if !m.outlier && !s.outlier && !fine_conflict && (!conflicting || preferred.as_ref().is_some_and(|p| p.fine)) {
             points.push(preferred.unwrap_or_else(|| {
                 if m.score >= s.score {
                     m.clone()
@@ -990,7 +1088,7 @@ fn recover_constant(
             unresolved = true;
             let mut q = [m, s]
                 .into_iter()
-                .filter(|p| p.accepted && !agrees(p, center))
+                .filter(|p| p.outlier || (p.accepted && !agrees(p, center)))
                 .max_by(|x, y| x.fine.cmp(&y.fine).then(x.score.total_cmp(&y.score)))
                 .unwrap_or(m)
                 .clone();
@@ -1337,6 +1435,20 @@ fn confirm_waveform(
     r.status = "uncertain".into();
     Ok(r)
 }
+/// Independent FPS verification for the automatic/spectral modes only.
+pub(crate) fn verify_speed(ffmpeg:&str,reference:&str,reference_stream:u32,target:&str,target_stream:u32,
+    report:&ResultReport,cancel:&AtomicBool,progress:&impl Fn(u8,&str))->Result<Option<ResultReport>,String>{
+    let len=report.reference_ms.min(report.target_ms);
+    for &(ratio,_) in RATIOS.iter().skip(1) {
+        if let Some(center)=known_speed_seed(&report.points,len,ratio) {
+            progress(5,"Спектральная проверка изменения скорости");
+            if let Some(verified)=spectral::verify_speed(ffmpeg,reference,reference_stream,target,target_stream,ratio,center,
+                (report.reference_ms,report.target_ms),cancel,progress)? {return Ok(Some(verified));}
+        }
+    }
+    Ok(None)
+}
+
 pub(crate) fn run(
     ffmpeg: &str,
     reference: &str,
@@ -1417,6 +1529,26 @@ mod tests {
             &|_, _| {},
         )
         .expect("analysis")
+    }
+    #[test]
+    fn distant_coarse_peak_requires_independent_evidence() {
+        let signal = fixture(120_000);
+        let a = Envelope::new(signal.clone());
+        let points = || [10_000,30_000,60_000,90_000,110_000].into_iter().map(|t| Point {
+            time_ms:t, delay_ms:if t==60_000 {-10_000} else {0},
+            score:0.9, fine:t!=60_000, accepted:true, outlier:false, waveform:false, previous_delay_ms:None,
+        }).collect::<Vec<_>>();
+        let mut false_match=points();
+        let b=Envelope::new(signal.clone());
+        validate_distant_matches(&a,&b,&mut false_match,1.,&AtomicBool::new(false)).unwrap();
+        assert!(false_match[2].outlier || false_match[2].delay_ms.abs()<=65);
+        assert!(!false_match[2].accepted || false_match[2].delay_ms.abs()<=65);
+        // Actual displaced content extends across both independent windows.
+        let mut changed=signal.clone();
+        changed[64_000..76_000].copy_from_slice(&signal[54_000..66_000]);
+        let mut actual=points();
+        validate_distant_matches(&a,&Envelope::new(changed),&mut actual,1.,&AtomicBool::new(false)).unwrap();
+        assert!(actual[2].accepted && actual[2].delay_ms == -10_000);
     }
     fn sparse_user_points() -> Vec<Point> {
         let data = [
@@ -1771,3 +1903,9 @@ mod tests {
         }
     }
 }
+
+// Additional method (standard analysis above unchanged).
+#[path = "audio_sync_spectral.rs"]
+pub(crate) mod spectral;
+
+

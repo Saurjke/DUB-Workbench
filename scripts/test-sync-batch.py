@@ -14,6 +14,8 @@ init=init.replace("if(cmd==='load_settings')", """
  if(cmd==='audio_sync_analyze'){
   await window.__emit('audio-sync-progress',{percent:45,stage:'Сопоставление'});
   await new Promise(r=>setTimeout(r,500));
+  if(window.zeroDelay&&args.reference.includes('03'))return {status:'constant',delay_ms:-0,tempo:1,fps:null,score:.99,precision_ms:1,spread_ms:0,reference_ms:95000,target_ms:95000,points:[{time_ms:10000,delay_ms:0,score:.99,fine:true,accepted:true}]};
+  if(args.method==='spectral'&&args.reference.includes('03'))return {method:'spectral',spectral_attempted:true,status:'variable',delay_ms:null,provisional_delay_ms:80,tempo:null,fps:null,score:.65,precision_ms:null,spread_ms:160,reference_ms:95000,target_ms:95000,points:[{time_ms:10000,delay_ms:80,score:.65,fine:false,accepted:true}]};
   if(args.reference.includes('03'))return {status:'uncertain',delay_ms:null,provisional_delay_ms:-569,tempo:null,fps:null,score:.73,precision_ms:null,spread_ms:20,reference_ms:95000,target_ms:92000,points:[{time_ms:10000,delay_ms:-995,score:.73,fine:true,accepted:true}]};
   return {status:'constant',delay_ms:-994,tempo:1,fps:null,score:.91,precision_ms:5,spread_ms:7,reference_ms:95000,target_ms:92000,points:[{time_ms:10000,delay_ms:-994,score:.91,fine:true,accepted:true},{time_ms:80000,delay_ms:-995,score:.92,fine:true,accepted:true}]};
  }
@@ -45,7 +47,7 @@ try:
         nav("Audio Sync")
         page.locator("#sync-reference").fill("D:/simple.flac")
         page.get_by_role("tab",name="Пакетное сравнение").click()
-        expect(page.locator(".batch-actions .form-informer")).to_contain_text("Перетаскивание: оригиналы")
+        expect(page.locator(".batch-actions .form-informer")).to_contain_text("Перетащите папку в левую или правую зону.")
         expect(page.locator(".batch-match .queue-footer .form-informer")).to_contain_text("Выберите файл слева или справа")
         assert page.locator(".batch-match .queue-footer .form-informer").evaluate("(e)=>getComputedStyle(e).borderLeftWidth")=="3px"
 
@@ -57,9 +59,9 @@ try:
         expect(rows.nth(0).locator(".batch-match-cell").first).to_contain_text("Demo Series - 01")
         expect(rows.nth(0).locator(".batch-match-cell").last).to_have_text("1—")
         assert page.locator(".sync-mode-tabs").bounding_box()["width"]<page.locator(".sync-tab-content.batch-sync").bounding_box()["width"]
-        assert page.locator(".sync-segments").bounding_box()["width"]<page.locator(".sync-tab-content.batch-sync").bounding_box()["width"]
+        assert page.locator(".sync-navigation .sync-segments").bounding_box()["width"]<page.locator(".sync-tab-content.batch-sync").bounding_box()["width"]
         mode_rect=page.locator(".sync-mode-tabs").bounding_box()
-        seg_rect=page.locator(".sync-segments").bounding_box()
+        seg_rect=page.locator(".sync-navigation .sync-segments").bounding_box()
         assert abs(mode_rect["y"]+mode_rect["height"]/2-seg_rect["y"]-seg_rect["height"]/2)<1
         assert seg_rect["x"]>=mode_rect["x"]+mode_rect["width"]
         page.locator("#batch-sync-target").fill("E:/dub")
@@ -78,8 +80,16 @@ try:
         queue=page.locator(".batch-queue tbody tr")
         expect(queue).to_have_count(2)
         head=page.locator(".batch-queue-head")
-        expect(head.get_by_role("button",name="Анализ выбранных")).to_be_visible()
-        expect(head.get_by_role("button",name="Копировать Delay")).to_be_visible()
+        expect(page.locator(".batch-method-row").get_by_role("button",name="Анализ выбранных")).to_be_visible()
+        heights=page.locator(".batch-method-row .batch-queue-actions button").evaluate_all("els=>els.map(e=>e.getBoundingClientRect().height)")
+        assert max(heights)-min(heights)<1,heights
+        expect(head.locator(".sync-method-options")).to_be_visible()
+        expect(page.locator(".sync-method-help")).to_have_count(0)
+        head.get_by_role("button",name="Автоматический").hover()
+        expect(page.locator("#dub-tooltip")).to_contain_text("Спектральная перепроверка")
+        gap=page.locator(".batch-method-row").bounding_box()["y"]-head.bounding_box()["y"]-head.bounding_box()["height"]
+        assert gap<=12,gap
+        expect(page.locator(".batch-method-row").get_by_role("button",name="Копировать Delay")).to_be_visible()
         expect(head.locator(".batch-total-progress")).to_have_text("0 / 2 · 0%")
         expect(page.locator(".batch-queue .queue-footer")).to_have_count(0)
         for width in [1920,1450,930]:
@@ -88,11 +98,13 @@ try:
             if width>=1450:
                 assert page.locator(".batch-table").evaluate("e=>e.scrollWidth<=e.clientWidth+1")
                 assert queue.first.locator(".batch-detail-button").evaluate("e=>e.getBoundingClientRect().right<=e.closest('.batch-table').getBoundingClientRect().right")
-            centers=head.locator(".batch-queue-summary > *").evaluate_all("els=>els.map(e=>{const r=e.getBoundingClientRect();return r.top+r.height/2})")
-            assert max(centers)-min(centers)<1,centers
+            summary=head.locator(".batch-queue-summary")
+            title=summary.locator("h2").bounding_box();meta=summary.locator(".section-heading-meta").bounding_box()
+            assert abs(meta["y"]-title["y"]-title["height"]-4)<1,(title,meta)
+            assert abs(meta["x"]-title["x"])<1,(title,meta)
         page.set_viewport_size({"width":1450,"height":920})
 
-        head.get_by_role("button",name="Копировать Delay").click()
+        page.locator(".batch-method-row").get_by_role("button",name="Копировать Delay").click()
         assert page.evaluate("window.__clipboard").splitlines()==["[Dub] Demo Series 01.flac\t—","[Dub] Demo Series 03.flac\t—"]
         page.get_by_role("button",name="Анализ выбранных").click()
         expect(queue.nth(0)).to_contain_text("45%")
@@ -110,9 +122,9 @@ try:
         expect(page.locator("#dub-tooltip strong")).to_have_text(["Оригинал","Сравниваемая дорожка"])
         if os.getenv("SYNC_BATCH_SCREENSHOTS"):page.screenshot(path=str(root.parent/"sync-batch-queue.png"),full_page=True)
         assert page.evaluate("window.__requests.filter(r=>r.cmd==='audio_sync_analyze').map(r=>[r.args.reference,r.args.target]).every(([a,b])=>a.includes('01')&&b.includes('01')||a.includes('03')&&b.includes('03'))")
-        head.get_by_role("button",name="Копировать Delay").click()
+        page.locator(".batch-method-row").get_by_role("button",name="Копировать Delay").click()
         assert page.evaluate("window.__clipboard").splitlines()==["[Dub] Demo Series 01.flac\t-994 мс","[Dub] Demo Series 03.flac\t≈ -569 мс"]
-        head.get_by_role("button",name="Передать в список задержек").click()
+        page.locator(".batch-method-row").get_by_role("button",name="Передать в список задержек").click()
         expect(page.locator("textarea").first).to_have_value("-994\n-569")
         expect(page.locator(".line-gutter > div")).to_have_count(2)
         page.get_by_role("button",name="Очистить список",exact=True).click()
@@ -159,6 +171,42 @@ try:
         dialog.get_by_role("button",name="Закрыть результат анализа").click()
         expect(dialog).not_to_be_visible()
         assert page.evaluate("window.__requests.filter(r=>r.cmd==='audio_sync_analyze').length")==requests_before
+        # Manual spectral retry must affect only the doubtful row.
+        page.get_by_role("button",name="Снять сомнительные (1)").click()
+        expect(queue.nth(0).locator("input[type=checkbox]")).to_be_checked()
+        expect(queue.nth(1).locator("input[type=checkbox]")).not_to_be_checked()
+        page.get_by_role("button",name="Выбрать сомнительные (1)").click()
+        expect(queue.nth(0).locator("input[type=checkbox]")).not_to_be_checked()
+        expect(queue.nth(1).locator("input[type=checkbox]")).to_be_checked()
+        page.get_by_role("button",name="Снять сомнительные (1)").click()
+        expect(queue.nth(1).locator("input[type=checkbox]")).not_to_be_checked()
+        page.get_by_role("button",name="Выбрать сомнительные (1)").click()
+        method=head.locator(".sync-method-options")
+        expect(method.get_by_role("button",name="Автоматический")).to_have_attribute("aria-pressed","true")
+        method.get_by_role("button",name="Спектральный",exact=True).click()
+        expect(method.get_by_role("button",name="Спектральный")).to_have_attribute("aria-pressed","true")
+        page.locator(".batch-method-row").get_by_role("button",name="Анализ выбранных").click()
+        expect(queue.nth(1)).to_contain_text("Спектральный")
+        expect(queue.nth(1)).to_contain_text("≈ +80")
+        expect(queue.nth(1)).to_contain_text("Непостоянный сдвиг")
+        expect(queue.nth(0)).to_contain_text("994")
+        queue.nth(1).locator(".batch-detail-button").click()
+        expect(dialog.locator(".sync-hero")).to_contain_text("Основной сдвиг")
+        expect(dialog.locator(".sync-transfer")).to_have_count(0)
+        dialog.get_by_role("button",name="Закрыть результат анализа").click()
+        page.locator(".batch-method-row").get_by_role("button",name="Копировать Delay").click()
+        assert page.evaluate("window.__clipboard").splitlines()==["[Dub] Demo Series 01.flac\t-994 мс","[Dub] Demo Series 03.flac\t—"]
+        assert page.evaluate("window.__requests.filter(r=>r.cmd==='audio_sync_analyze').slice(-1)[0].args.method")=="spectral"
+        assert page.evaluate("window.__requests.filter(r=>r.cmd==='audio_sync_analyze').length")==requests_before+1
+        page.evaluate("window.zeroDelay=true")
+        page.locator(".batch-method-row").get_by_role("button",name="Анализ выбранных").click()
+        expect(queue.nth(1)).to_contain_text("Постоянный сдвиг")
+        page.locator(".batch-method-row").get_by_role("button",name="Копировать Delay").click()
+        assert page.evaluate("window.__clipboard").splitlines()==["[Dub] Demo Series 01.flac\t-994 мс","[Dub] Demo Series 03.flac\t0 мс"]
+        page.locator(".batch-method-row").get_by_role("button",name="Передать в список задержек").click()
+        expect(page.locator("#folder-delay-list")).to_have_value("-994")
+        page.evaluate("window.zeroDelay=false")
+        nav("Audio Sync")
         page.get_by_role("tab",name="Простое сравнение").click()
         expect(page.locator("#sync-reference")).to_have_value("D:/simple.flac")
         page.get_by_role("tab",name="Пакетное сравнение").click()
@@ -180,7 +228,7 @@ try:
         page.get_by_role("button",name="Остановить").click()
         expect(queue.nth(0)).to_contain_text("Отменено")
         expect(queue.nth(1)).to_contain_text("Ожидание")
-        head.get_by_role("button",name="Передать в список задержек").click()
+        page.locator(".batch-method-row").get_by_role("button",name="Передать в список задержек").click()
         expect(page.locator("#folder-delay-list")).to_have_value("—\n—\n—")
         expect(folder_queue).to_have_count(0)
         nav("Audio Sync")
@@ -234,7 +282,9 @@ try:
         nav("Audio Sync")
         page.get_by_role("tab",name="Пакетное сравнение").click()
         for label, expected in [("Оригиналы",directories["reference"]),("Сравниваемые дорожки",directories["target"])]:
-            page.get_by_role("button",name="Файлы — "+label,exact=True).click()
+            expect(page.get_by_role("button",name="Файлы — "+label,exact=True)).to_have_count(0)
+            page.get_by_role("button",name="Папка — "+label,exact=True).click()
+            assert page.evaluate("window.__requests.filter(r=>r.cmd==='plugin:dialog|open').at(-1).args.options.directory") is True
             assert page.evaluate("window.__requests.filter(r=>r.cmd==='plugin:dialog|open').at(-1).args.options.defaultPath")==expected
         assert not errors,errors
         print("PASS: Batch matching, missing series, manual pairing, progress/results, cancellation, MKV incremental load, sidebar, switches, history")

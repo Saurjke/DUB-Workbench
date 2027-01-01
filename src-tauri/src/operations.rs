@@ -36,6 +36,8 @@ pub(crate) struct Request {
     mode: String,
     from_fps: String,
     to_fps: String,
+    fps_bitrate_mode: String,
+    fps_bitrate: u32,
     delay: i64,
     timestamp: String,
     text: String,
@@ -120,6 +122,69 @@ fn auto_fps_format(extension: &str) -> &str {
     match extension {
         "wav" | "w64" | "ac3" | "dts" | "flac" => extension,
         _ => "flac",
+    }
+}
+const AC3_BITRATES: &[u32] = &[32,40,48,56,64,80,96,112,128,160,192,224,256,320,384,448,512,576,640];
+fn fps_compressed(format: &str) -> bool {
+    matches!(format, "ac3" | "eac3" | "dts" | "aac")
+}
+fn fps_valid_bitrate(format: &str, rate: u32) -> bool {
+    match format {
+        "ac3" => AC3_BITRATES.contains(&rate),
+        "dts" => [768,1509,1536].contains(&rate),
+        "eac3" => (32..=6144).contains(&rate),
+        "aac" => (32..=512).contains(&rate),
+        _ => false,
+    }
+}
+fn fps_bitrate_mode(r: &Request) -> &str {
+    if r.fps_bitrate_mode.is_empty() { "source" } else { &r.fps_bitrate_mode }
+}
+// Raw AC3 is CBR and stores its nominal rate in the frame header. This
+// fallback keeps ordinary AC3 speed changes usable without FFprobe.
+fn raw_ac3_bitrate(input: &Path) -> Option<u32> {
+    use std::io::Read;
+    let mut header = [0u8;6];
+    fs::File::open(input).ok()?.read_exact(&mut header).ok()?;
+    if header[..2] != [0x0b,0x77] || header[4] >> 6 == 3 || header[5] >> 3 > 8 { return None; }
+    AC3_BITRATES.get(((header[4]&0x3f)/2) as usize).copied()
+}
+fn fps_source_bitrate(s: &Settings, cwd: &Path, input: &Path, output: &str) -> Result<u32, String> {
+    let probe=Path::new(&s.tools.ffmpeg).with_file_name(if cfg!(windows) { "ffprobe.exe" } else { "ffprobe" });
+    let detected=engine::cmd(&probe.to_string_lossy(),cwd).ok().and_then(|mut c| {
+        let result=c.args(["-v","error","-select_streams","a","-show_entries","stream=codec_name,bit_rate","-of","json"]).arg(input).output().ok()?;
+        if !result.status.success() { return None; }
+        serde_json::from_slice::<serde_json::Value>(&result.stdout).ok()
+    });
+    let unknown="Не удалось определить исходный битрейт. Выберите автоматический режим или укажите битрейт вручную.";
+    if let Some(data)=detected {
+        let streams=data["streams"].as_array().ok_or(unknown)?;
+        if streams.len()!=1 { return Err(unknown.into()); }
+        let stream=&streams[0];
+        if stream["codec_name"].as_str()!=Some(output) {
+            return Err("Исходный и выходной кодеки различаются. Выберите автоматический битрейт или укажите его вручную.".into());
+        }
+        if let Some(bps)=stream["bit_rate"].as_str().and_then(|v|v.parse::<u64>().ok()) {
+            // DTS full-rate core commonly reports 1509750 bps (eac3to -1509).
+            let kbps=if output=="dts" && (1509000..=1510000).contains(&bps) {1509}
+                else if output=="aac" {u32::try_from(bps.saturating_add(500)/1000).unwrap_or(0)}
+                else if bps%1000==0 {u32::try_from(bps/1000).unwrap_or(0)}
+                else {0};
+            if fps_valid_bitrate(output,kbps) { return Ok(kbps); }
+        }
+    }
+    if output=="ac3" && ext(input)=="ac3" {
+        if let Some(rate)=raw_ac3_bitrate(input) { return Ok(rate); }
+    }
+    Err(unknown.into())
+}
+fn fps_bitrate_argument(r: &Request, s: &Settings, cwd: &Path, input: &Path, output: &str) -> Result<Option<u32>, String> {
+    if !fps_compressed(output) { return Ok(None); }
+    match fps_bitrate_mode(r) {
+        "auto" => Ok(None),
+        "manual" if fps_valid_bitrate(output,r.fps_bitrate) => Ok(Some(r.fps_bitrate)),
+        "source" => fps_source_bitrate(s,cwd,input,output).map(Some),
+        _ => Err("Недопустимый битрейт для выходного кодека".into()),
     }
 }
 fn checked_fps(s: &str) -> Result<String, String> {
@@ -260,7 +325,7 @@ fn audio_channels(settings: &Settings, cwd: &Path, input: &Path) -> Result<u32, 
     let output = engine::cmd(&probe.to_string_lossy(), cwd)?
         .args(["-v","error","-select_streams","a:0","-show_entries","stream=channels","-of","csv=p=0"])
         .arg(input).output().map_err(|e| e.to_string())?;
-    if !output.status.success() { return Err(format!("FFprobe: {}", String::from_utf8_lossy(&output.stderr))); }
+    if !output.status.success() { return Err(format!("FFprobe: {}", crate::tool_output::decode(&output.stderr))); }
     String::from_utf8_lossy(&output.stdout).trim().parse().map_err(|_| "FFprobe: не определено число каналов".into())
 }
 fn is_hevc(r: &Request) -> bool {
@@ -304,6 +369,12 @@ fn validate(r: &Request) -> Result<(), String> {
             }
             if !["auto", "flac", "wav", "ac3", "eac3", "dts", "aac"].contains(&r.format.as_str()) {
                 return Err("Выберите выходной аудиоформат".into());
+            }
+            if !["source","auto","manual"].contains(&fps_bitrate_mode(r)) {
+                return Err("Выберите режим битрейта".into());
+            }
+            if fps_bitrate_mode(r)=="manual" && (r.format=="auto" || (fps_compressed(&r.format) && !fps_valid_bitrate(&r.format,r.fps_bitrate))) {
+                return Err("Для ручного битрейта выберите выходной кодек и допустимое значение".into());
             }
         }
         "convert" => validate_audio_conversion(r)?,
@@ -554,11 +625,15 @@ fn scan_files(r: &Request, preview: bool) -> Result<Vec<Row>, String> {
             base.join(format!("{n}.{output_ext}"))
         } else if r.kind == "edit" && r.mode == "folder" {
             base.join(format!("{n}-new.{output_ext}"))
+        } else if r.kind == "fps" {
+            parent.parent().unwrap_or(parent).join(format!("{n}{suffix}.{output_ext}"))
         } else {
             parent.join(format!("{n}{suffix}.{output_ext}"))
         };
         let warning = if output.exists() && !direct_metadata(r) {
             Some("Результат уже существует".into())
+        } else if r.kind=="fps" && fps_bitrate_mode(r)=="source" && fps_compressed(output_ext) && e!=output_ext {
+            Some("Исходный и выходной кодеки различаются. Выберите автоматический битрейт или укажите его вручную.".into())
         } else if import_ready
             && !Path::new(&r.audio_folder)
                 .join(format!("{n}.{}", r.audio_ext))
@@ -703,7 +778,7 @@ fn edit_metadata_direct(row:&Row,r:&Request,s:&Settings,cancel:&AtomicBool,log:&
     let result=command.output();
     crate::mux_cache::invalidate(&row.input);
     let result=result.map_err(|e|format!("mkvpropedit: {e}"))?;
-    let message=format!("{} {}",String::from_utf8_lossy(&result.stdout),String::from_utf8_lossy(&result.stderr)).trim().to_owned();
+    let message=format!("{} {}",crate::tool_output::decode(&result.stdout),crate::tool_output::decode(&result.stderr)).trim().to_owned();
     if !message.is_empty(){log(message.clone(),!result.status.success()&&result.status.code()!=Some(1));}
     if !result.status.success()&&result.status.code()!=Some(1){
         return Err(format!("mkvpropedit: {} — {}",result.status,message.chars().take(1000).collect::<String>()));
@@ -967,7 +1042,7 @@ pub(crate) fn test_encode(r: &Request, s: &Settings, source: Option<String>) -> 
     log.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
     let mut bytes = Vec::new();
     log.take(131072).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
-    let details = String::from_utf8_lossy(&bytes);
+    let details = crate::tool_output::decode(&bytes);
     if !status.success() || !output.metadata().is_ok_and(|m| m.len() > 0) {
         return Err(format!("FFmpeg: {status}\n{preview}\n\n{details}"));
     }
@@ -1089,7 +1164,7 @@ pub(crate) fn execute(
         if !result.status.success() {
             return Err(format!(
                 "FFprobe: {}",
-                String::from_utf8_lossy(&result.stderr)
+                crate::tool_output::decode(&result.stderr)
             ));
         }
         if result.stdout.iter().all(u8::is_ascii_whitespace) {
@@ -1111,9 +1186,16 @@ pub(crate) fn execute(
             let mut c = engine::cmd(&s.tools.eac3to, cwd)?;
             engine::eac_path(&mut c, &row.input);
             engine::eac_path(&mut c, &temp);
+            let mut expected_ac3=None;
             if r.kind == "fps" {
                 c.arg(format!("-changeTo{}", checked_fps(&r.to_fps)?))
                     .arg(format!("-{}", checked_fps(&r.from_fps)?));
+                let output=ext(&temp);
+                if let Some(rate)=fps_bitrate_argument(r,s,cwd,&row.input,&output)? {
+                    c.arg(format!("-{rate}"));
+                    if output=="ac3" { expected_ac3=Some(rate); }
+                    log(format!("eac3to: целевой битрейт {rate} кбит/с{}", if output=="aac" && fps_bitrate_mode(r)=="source" {" (оценка по среднему битрейту AAC; размер может отличаться)"} else {""}),false);
+                }
             } else {
                 let delay = if r.mode == "folder" {
                     model::parse_delay(
@@ -1133,6 +1215,11 @@ pub(crate) fn execute(
             c.arg("-progressnumbers");
             engine::eac_audio_options(&mut c, s, &row.input, &temp, log)?;
             engine::single(c, "eac3to", cancel, log)?;
+            if let Some(rate)=expected_ac3 {
+                if raw_ac3_bitrate(&temp)!=Some(rate) {
+                    return Err(format!("Выходной AC3 не соответствует выбранному битрейту {rate} кбит/с"));
+                }
+            }
         }
         "convert" if r.format == "qaac" => qaac(row, r, s, &temp, cwd, cancel, log)?,
         "convert" if r.format=="copy_audio" => {
@@ -1670,8 +1757,11 @@ mod tests {
             ("fps", "Тест ! +_fps.flac"),
             ("convert", "Тест ! +.mkv"),
         ] {
+            let nested = d.path().join("fps-input");
+            fs::create_dir_all(&nested).unwrap();
+            let input = if kind == "fps" { let p = nested.join(audio.file_name().unwrap()); fs::copy(&audio, &p).unwrap(); p } else { audio.clone() };
             let r = Request {
-                root: audio.to_string_lossy().into(),
+                root: input.to_string_lossy().into(),
                 kind: kind.into(),
                 delay: -100,
                 timestamp: "0:00:01.000".into(),
@@ -1934,10 +2024,94 @@ mod custom_preset_tests {
 mod auto_fps_tests {
     use super::*;
     #[test]
+    fn fps_bitrate_policy_and_ac3_header() {
+        let d=tempfile::tempdir().unwrap();
+        let file=d.path().join("input.ac3");
+        // 384 kbps = index 14; 192 kbps = index 10.
+        for (index,rate) in [(14,384),(10,192),(18,640)] {
+            fs::write(&file,[0x0b,0x77,0,0,index*2,8<<3]).unwrap();
+            assert_eq!(raw_ac3_bitrate(&file),Some(rate));
+        }
+        fs::write(&file,[0x0b,0x77,0,0,28,16<<3]).unwrap();
+        assert_eq!(raw_ac3_bitrate(&file),None);
+        let mut r=Request{kind:"fps".into(),format:"ac3".into(),from_fps:"24".into(),to_fps:"23.976".into(),..Default::default()};
+        assert_eq!(fps_bitrate_mode(&r),"source");
+        assert!(validate(&r).is_ok());
+        r.fps_bitrate_mode="manual".into();r.fps_bitrate=384;
+        assert!(validate(&r).is_ok());r.fps_bitrate=385;
+        assert!(validate(&r).is_err());r.format="auto".into();
+        assert!(validate(&r).is_err());
+        r.format="dts".into();r.fps_bitrate=1509;assert!(validate(&r).is_ok());
+        assert!(!fps_valid_bitrate("dts",640));
+    }
+    #[test]
+    #[ignore = "requires FFmpeg and eac3to installed locally"]
+    fn fps_bitrate_real_encode() {
+        let d=tempfile::tempdir().unwrap();
+        let source_dir=d.path().join("input");
+        fs::create_dir(&source_dir).unwrap();
+        let settings=Settings::for_tool_tests();
+        let stop=AtomicBool::new(false);
+        let log:Log=std::sync::Arc::new(|m,_|eprintln!("{m}"));
+        for (layout,rate,mode,manual,format,expected) in [
+            ("5.1",384,"source",0,"ac3",384),
+            ("stereo",192,"source",0,"auto",192),
+            ("5.1",384,"manual",448,"ac3",448),
+            ("5.1",384,"auto",0,"ac3",640)
+        ] {
+            let input=source_dir.join(format!("{layout}_{mode}.ac3"));
+            assert!(Command::new(&settings.tools.ffmpeg).args(["-hide_banner","-loglevel","error","-f","lavfi","-i",&format!("anullsrc=r=48000:cl={layout}"),"-t","3","-c:a","ac3","-b:a",&format!("{rate}k")]).arg(&input).status().unwrap().success());
+            let prior=fs::read(&input).unwrap();
+            let r=Request{kind:"fps".into(),root:input.to_string_lossy().into(),format:format.into(),from_fps:"24".into(),to_fps:"23.976".into(),fps_bitrate_mode:mode.into(),fps_bitrate:manual,..Default::default()};
+            let row=scan(&r).unwrap().remove(0);
+            assert_eq!(row.output.parent(),Some(d.path()));
+            execute(&row,&r,&settings,&stop,&log).unwrap();
+            assert_eq!(raw_ac3_bitrate(&row.output),Some(expected),"{layout} {mode}");
+            assert_eq!(fs::read(&input).unwrap(),prior);
+        }
+        if let Ok(source)=std::env::var("DUB_TEST_FPS_SOURCE") {
+            let input=source_dir.join("real_source.ac3");
+            fs::copy(source,&input).unwrap();
+            let expected=raw_ac3_bitrate(&input).unwrap();
+            let r=Request{kind:"fps".into(),root:input.to_string_lossy().into(),format:"ac3".into(),from_fps:"24".into(),to_fps:"23.976".into(),..Default::default()};
+            let row=scan(&r).unwrap().remove(0);
+            assert_eq!(row.output.parent(),Some(d.path()));
+            execute(&row,&r,&settings,&stop,&log).unwrap();
+            let ratio=fs::metadata(&row.output).unwrap().len() as f64/fs::metadata(&input).unwrap().len() as f64;
+            eprintln!("REAL AC3: {expected} kbps, size ratio {ratio:.6}");
+            assert_eq!(raw_ac3_bitrate(&row.output),Some(expected));
+            assert!((ratio-1.001).abs()<0.005);
+        }
+    }
+    #[test]
+    fn fps_results_go_up_one_level_and_protect_collisions() {
+        let d = tempfile::tempdir().unwrap();
+        let source = d.path().join("24fps");
+        let nested = source.join("nested");
+        fs::create_dir_all(&nested).unwrap();
+        let first = source.join("episode.ac3");
+        let second = nested.join("episode.ac3");
+        fs::write(&first, b"source").unwrap();
+        fs::write(&second, b"nested").unwrap();
+        let mut r = Request { kind:"fps".into(), root:source.to_string_lossy().into(),format:"auto".into(),from_fps:"24".into(),to_fps:"23.976".into(),recursive:true,..Default::default() };
+        let rows = scan(&r).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().any(|row| row.input==first && row.output==d.path().join("episode_fps.ac3")));
+        assert!(rows.iter().any(|row| row.input==second && row.output==source.join("episode_fps.ac3")));
+        fs::write(d.path().join("episode_fps.ac3"), b"existing").unwrap();
+        r.root=first.to_string_lossy().into();
+        let row=scan(&r).unwrap().remove(0);
+        assert!(row.warning.is_some());
+        assert_eq!(fs::read(&row.output).unwrap(),b"existing");
+        assert_eq!(fs::read(&first).unwrap(),b"source");
+    }
+    #[test]
     fn automatic_format_per_file() {
         let dir = tempfile::tempdir().unwrap();
+        let source_dir=dir.path().join("input");
+        fs::create_dir(&source_dir).unwrap();
         for (input, output) in [("ac3", "ac3"), ("flac", "flac"), ("aac", "flac"), ("thd", "flac"), ("w64", "w64")] {
-            let file = dir.path().join(format!("sample_{input}.{input}"));
+            let file = source_dir.join(format!("sample_{input}.{input}"));
             fs::write(&file, b"test").unwrap();
             let r = Request { kind:"fps".into(), root:file.to_string_lossy().into(),format:"auto".into(),from_fps:"24".into(),to_fps:"25".into(),..Default::default() };
             assert_eq!(ext(&scan(&r).unwrap()[0].output), output);

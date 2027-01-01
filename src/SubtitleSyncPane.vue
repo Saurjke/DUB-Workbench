@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {notify,notifyCount,notifyFinished,prepareCompletionSound} from './notifications';
+import {notify,notifyCount,notifyFinished,prepareOperationSound} from './notifications';
 import {computed,ref,watch} from 'vue';
 import {invoke} from '@tauri-apps/api/core';
 import {Captions,Bookmark,File,Files,FolderOpen,RefreshCw,Trash2,ChevronRight,ListChecks,X,Search,Square,Info} from 'lucide-vue-next';
@@ -54,7 +54,7 @@ async function load(paths:string[],replace:boolean){
  }catch(e){error.value=String(e);}finally{loading.value=false;}
 }
 async function choose(directory:boolean){
- try{const p=await openRemembered(key(),{directory,multiple:!directory&&mode.value==='batch',filters:directory?undefined:[{name:chapter.value?'Matroska XML':'ASS / SSA / SRT',extensions:extensions.value}]});
+ try{const p=await openRemembered(key(),{directory,multiple:false,filters:directory?undefined:[{name:chapter.value?'Matroska XML':'ASS / SSA / SRT',extensions:extensions.value}]});
  if(p)await load(Array.isArray(p)?p:[p],directory||mode.value==='simple');}
  catch(e){error.value=String(e);}
 }
@@ -67,7 +67,7 @@ function toggleSelection(){const next=!allChecked.value;for(const r of selectedV
 async function run(){
  if(busy.value||!selected.value.length)return;
  const queue=[...selected.value];
- prepareCompletionSound();running.value=true;stopping.value=false;error.value='';notify('Обработка запущена','info',String(queue.length));
+ prepareOperationSound(()=>running.value&&!stopping.value);running.value=true;stopping.value=false;error.value='';notify('Обработка запущена','info',String(queue.length));
  for(const r of queue)r.state='queued';
  try{for(const r of queue){
    if(stopping.value)break;
@@ -91,8 +91,8 @@ defineExpose({canAcceptDrop:computed(()=>!busy.value),setSources});
  <div class="heading"><h1 class="heading-icon tool-heading"><component :is="chapter?Bookmark:Captions" :size="26"/> {{title}}</h1><p>{{tr(chapter?'Исправление тайминга глав по задержке Audio Sync или вручную.':'Исправление тайминга субтитров по задержке Audio Sync или вручную.')}}</p></div>
  <div class="sync-navigation"><div class="sync-mode-tabs" role="tablist"><button role="tab" :aria-selected="mode==='simple'" :class="mode==='simple'?'primary':'secondary'" :disabled="busy" @click="setMode('simple')"><File :size="17"/> {{tr('Простое исправление')}}</button><button role="tab" :aria-selected="mode==='batch'" :class="mode==='batch'?'primary':'secondary'" :disabled="busy" @click="setMode('batch')"><ListChecks :size="17"/> {{tr('Пакетное исправление')}}</button></div></div>
  <section class="panel source">
-  <label :for="kind+'-source'">{{tr(chapter?'Источник глав':'Источник субтитров')}}</label>
-  <div class="source-row"><input :id="kind+'-source'" v-model="source[mode]" :disabled="busy" :placeholder="tr('Путь к папке или файлу')" @keydown.enter.prevent="load(source[mode].split(' ; ').filter(Boolean),true)"/><button v-if="mode==='batch'" class="secondary" :disabled="busy" @click="choose(true)"><FolderOpen :size="17"/> {{tr('Папка')}}</button><button class="secondary" :disabled="busy" @click="choose(false)"><Files :size="17"/> {{tr(mode==='simple'?'Файл':'Файлы')}}</button><button class="secondary icon-button" :disabled="busy||!source[mode]" :data-tooltip="tr('Сформировать очередь')" @click="load(source[mode].split(' ; ').filter(Boolean),true)"><RefreshCw :size="17" :class="{spinning:loading}"/></button><button class="secondary icon-button" :disabled="busy||!source[mode]&&!currentRows.length" :data-tooltip="tr('Очистить')" @click="clear"><Trash2 :size="17"/></button></div>
+  <div class="field"><label :for="kind+'-source'">{{tr(chapter?'Источник глав':'Источник субтитров')}}</label>
+  <div class="source-row"><input :id="kind+'-source'" v-model="source[mode]" :disabled="busy" :placeholder="tr(mode==='batch'?'Путь к папке':'Путь к файлу')" @keydown.enter.prevent="load(source[mode].split(' ; ').filter(Boolean),true)"/><button v-if="mode==='batch'" class="secondary" :disabled="busy" @click="choose(true)"><FolderOpen :size="17"/> {{tr('Папка')}}</button><button v-else class="secondary" :disabled="busy" @click="choose(false)"><Files :size="17"/> {{tr('Файл')}}</button><button class="secondary icon-button" :disabled="busy||!source[mode]" :data-tooltip="tr('Сформировать очередь')" @click="load(source[mode].split(' ; ').filter(Boolean),true)"><RefreshCw :size="17" :class="{spinning:loading}"/></button><button class="secondary icon-button" :disabled="busy||!source[mode]&&!currentRows.length" :data-tooltip="tr('Очистить')" @click="clear"><Trash2 :size="17"/></button></div></div>
   <template v-if="mode==='simple'"><fieldset class="subtitle-delay" :disabled="busy"><SignedDelay :model-value="simpleDelay" compact @update:model-value="setSimpleDelay"/></fieldset><div v-if="simpleImport" class="form-informer">{{tr('Передано из Audio Sync:')}} {{fileName(simpleImport.target)}} · {{tr(simpleImport.quality==='preliminary'?'Предварительный':'Постоянный сдвиг')}}<template v-if="simpleImport.quality==='preliminary'"> · {{tr('Подтвердите выбор файла в очереди.')}}</template></div></template>
   <template v-else>
    <div v-if="items.length" class="form-informer form-informer-success">{{tr('Передано из Audio Sync:')}} {{items.length}} · {{tr('Постоянный сдвиг:')}} {{items.filter(i=>i.quality==='confirmed').length}} · {{tr('Предварительный:')}} {{items.filter(i=>i.quality==='preliminary').length}} · {{tr('Нет задержки:')}} {{items.filter(i=>i.delay===null).length}}</div>
@@ -104,10 +104,10 @@ defineExpose({canAcceptDrop:computed(()=>!busy.value),setSources});
  <div v-if="error" class="alert error" role="alert">{{error}}</div>
  <div v-if="!busy&&currentRows.some(r=>!valid(r))" class="form-informer form-informer-neutral form-informer-inline" role="status"><Info :size="17"/><span>{{tr('Укажите задержку для файлов, которые хотите обработать. Файлы без задержки остаются в очереди.')}}</span></div>
  <section class="panel queue subtitle-queue">
-  <div class="section-head processing-queue-head"><h2>{{tr('Очередь обработки')}}</h2><span class="muted subtitle-queue-count">{{selected.length}} / {{currentRows.length}} · {{done}} {{tr('Готово')}}</span><span class="spacer"/>
+  <div class="section-head processing-queue-head"><div class="section-heading-stack"><h2>{{tr('Очередь обработки')}}</h2><span class="muted subtitle-queue-count">{{selected.length}} / {{currentRows.length}} · {{done}} {{tr('Готово')}}</span></div><span class="spacer"/>
    <label v-if="mode==='batch'" class="search"><Search :size="16"/><input v-model="search" :placeholder="tr('Поиск по файлам')" :aria-label="tr('Поиск по файлам')"/></label>
    <button class="secondary icon-button queue-clear" :disabled="busy||!currentRows.length" :aria-label="tr('Очистить')" :data-tooltip="tr('Очистить')" @click="clearQueue"><Trash2 :size="17"/></button>
-   <button v-if="running" class="secondary queue-start" @click="stopping=true;notify('Запрошена остановка','info')" :disabled="stopping"><Square :size="15"/> {{tr(stopping?'Остановка…':'Остановить')}}</button>
+   <button v-if="running" class="secondary queue-start queue-stop" @click="stopping=true;notify('Запрошена остановка','info')" :disabled="stopping"><Square :size="15"/> {{tr(stopping?'Остановка…':'Остановить')}}</button>
    <button class="queue-start queue-run" :class="running||(!busy&&selected.length)?'primary':'secondary'" :data-processing="running?'true':undefined" :disabled="busy||!selected.length" @click="run"><RefreshCw v-if="running" :size="17" class="spinning"/><ChevronRight v-else :size="18"/> {{tr(running?'Обработка…':'Запустить обработку')}}</button>
   </div>
   <div class="table-wrap subtitle-table-wrap"><table class="subtitle-table processing-queue-table"><thead><tr>
@@ -128,8 +128,9 @@ defineExpose({canAcceptDrop:computed(()=>!busy.value),setSources});
  <div class="form-informer">{{tr(chapter?'Matroska XML: сдвигаются все ChapterTimeStart и ChapterTimeEnd, включая вложенные главы. Отрицательные метки ограничиваются нулём (несколько глав могут начинаться в 0). Названия, UID и структура сохраняются. Существующий файл -new не перезаписывается. Используйте UTF-8.':'ASS/SSA: сохраняются стили, эффекты и текст. Реплики, полностью ушедшие до начала, удаляются; пересекающие начало обрезаются до 0. Существующий файл -new не перезаписывается. UTF-16 необходимо предварительно сохранить как UTF-8.')}}</div>
 </template>
 <style scoped>
-.subtitle-delay{border:0;padding:0;min-width:0;display:flex;align-items:end;gap:12px;margin-top:16px;flex-wrap:wrap}
+.subtitle-delay{border:0;padding:0;min-width:0;display:flex;align-items:end;gap:var(--space-column);margin:0;flex-wrap:wrap}
 .subtitle-delay :deep(.signed-delay){flex:1;min-width:260px}
+.subtitle-delay>button{height:var(--control-height);min-height:var(--control-height)}
 .subtitle-queue{padding:0;overflow:hidden;width:100%;min-width:0}
 .subtitle-table-wrap{overflow-x:auto;width:100%}
 .subtitle-table{width:100%;min-width:560px;table-layout:fixed;border-collapse:collapse}

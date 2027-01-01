@@ -290,7 +290,7 @@ if ($operation -eq 'manual_delay') {
             $d = Delay $dir.Name
             if ($null -eq $d) { Write-Host "Пропущена папка без задержки: $($dir.Name)" -ForegroundColor Yellow; continue }
             foreach ($f in Get-ChildItem -LiteralPath $dir.FullName -File) {
-                if ((Ext $f) -notin $formats -or $f.BaseName -like '*-new' -or ($f.Attributes -band [IO.FileAttributes]::ReparsePoint)) {continue}
+                if ((Ext $f) -notin $formats -or ($f.Attributes -band [IO.FileAttributes]::ReparsePoint)) {continue}
                 $ext = if ($mode -eq 'qaac') {'m4a'} elseif ($mode -eq 'ac3') {'ac3'} else {Ext $f}
                 Row $f (Output $f '-new' $ext $root) $d
             }

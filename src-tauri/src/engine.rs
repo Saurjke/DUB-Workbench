@@ -47,7 +47,7 @@ fn capture<R: Read + Send + 'static>(
             }
             for &b in &buffer[..n] {
                 if (b == b'\r' || b == b'\n' || line.len() >= 8192) && !line.is_empty() {
-                    let decoded = String::from_utf8_lossy(&line);
+                    let decoded = crate::tool_output::decode(&line);
                     let text = decoded.trim();
                     if !text.is_empty() {
                         log(format!("[{label}] {text}"), false);
@@ -61,7 +61,7 @@ fn capture<R: Read + Send + 'static>(
         }
         if !line.is_empty() {
             log(
-                format!("[{label}] {}", String::from_utf8_lossy(&line)),
+                format!("[{label}] {}", crate::tool_output::decode(&line)),
                 false,
             );
         }

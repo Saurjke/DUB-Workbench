@@ -5,6 +5,7 @@ mod sync_output;
 mod audio_sync;
 mod audio_sync_cache;
 mod engine;
+mod tool_output;
 mod guides;
 mod model;
 mod mux;
@@ -109,6 +110,28 @@ async fn dialog_start_directory(app: AppHandle, candidates: Vec<String>) -> Resu
     tauri::async_runtime::spawn_blocking(move || dialog_directory(&candidates, &home).to_string_lossy().into_owned())
         .await.map_err(|e| e.to_string())
 }
+#[tauri::command]
+async fn is_existing_directory(path: String) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || existing_directory(Path::new(&path)))
+        .await.map_err(|e| e.to_string())
+}
+
+fn existing_directory(path: &Path) -> bool {
+    path.is_absolute() && path.is_dir()
+}
+
+#[cfg(test)]
+#[test]
+fn dropped_destination_requires_existing_absolute_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("input.mkv");
+    fs::write(&file, b"fixture").unwrap();
+    assert!(existing_directory(dir.path()));
+    assert!(!existing_directory(&file));
+    assert!(!existing_directory(&dir.path().join("missing")));
+    assert!(!existing_directory(Path::new(".")));
+}
+
 #[cfg(test)]
 #[test]
 fn remembered_dialog_directory_uses_only_existing_paths() {
@@ -538,24 +561,100 @@ async fn audio_sync_streams(path: String, settings: Settings) -> Result<Vec<audi
     tauri::async_runtime::spawn_blocking(move || audio_sync::streams(&settings.tools.ffmpeg, &path))
         .await.map_err(|e| e.to_string())?
 }
+#[derive(serde::Serialize)]
+struct AudioAnalysisResponse {
+    #[serde(flatten)]
+    report: audio_sync::ResultReport,
+    method: &'static str,
+    spectral_attempted: bool,
+    spectral_error: Option<String>,
+}
 #[tauri::command]
 async fn audio_sync_analyze(app: AppHandle, state: State<'_, Arc<Runner>>, settings: Settings,
-    reference: String, reference_stream: u32, target: String, target_stream: u32
-) -> Result<audio_sync::ResultReport, String> {
+    reference: String, reference_stream: u32, target: String, target_stream: u32, method: Option<String>
+) -> Result<AudioAnalysisResponse, String> {
+    let method = method.unwrap_or_else(|| "auto".into());
+    if !matches!(method.as_str(), "auto" | "standard" | "spectral") {
+        return Err("Неизвестный метод анализа.".into());
+    }
     let guard = state.inner().try_start()?;
     tauri::async_runtime::spawn_blocking(move || {
-        let dir = app.path().app_local_data_dir().ok().map(|p| p.join("audio-sync-cache"));
+        static STANDARD: audio_sync_cache::SessionCache<audio_sync::ResultReport> = audio_sync_cache::SessionCache::new();
+        static SPEED: audio_sync_cache::SessionCache<Option<audio_sync::ResultReport>> = audio_sync_cache::SessionCache::new();
+        static SPECTRAL: audio_sync_cache::SessionCache<audio_sync::ResultReport> = audio_sync_cache::SessionCache::new();
         let progress = |percent: u8, stage: &str| {
             let _ = app.emit("audio-sync-progress", serde_json::json!({"percent":percent,"stage":stage}));
         };
-        let (mut report, cached) = audio_sync_cache::analyze(
-            dir.as_deref(), &settings.tools.ffmpeg, &reference, reference_stream, &target, target_stream,
-            guard.cancellation(), &progress, || {
-                audio_sync::run(&settings.tools.ffmpeg, &reference, reference_stream, &target, target_stream,
-                    guard.cancellation(), &progress)
-            })?;
-        report.cached = cached;
-        Ok(report)
+        let standard_progress = |percent, stage: &str| progress(if method=="auto" {percent / 2} else {percent}, stage);
+        let cancel = guard.cancellation();
+        let mut baseline = None;
+        if method != "spectral" {
+            let (mut report, cached) = STANDARD.analyze(
+                &settings.tools.ffmpeg, &reference, reference_stream, &target, target_stream,
+                cancel, &standard_progress, || audio_sync::run(&settings.tools.ffmpeg, &reference, reference_stream,
+                    &target, target_stream, cancel, &standard_progress))?;
+            report.cached = cached;
+            if method == "standard" || audio_sync::spectral::confirmed(&report) {
+                progress(100, "Анализ завершён");
+                return Ok(AudioAnalysisResponse {report, method:"standard", spectral_attempted:false, spectral_error:None});
+            }
+            baseline = Some(report);
+        }
+        let speed_with = |r:&audio_sync::ResultReport,start:u8,span:u8| {
+            let p=|percent:u8,stage:&str|progress(start+((percent as u16*span as u16)/100) as u8,stage);
+            SPEED.analyze(&settings.tools.ffmpeg,&reference,reference_stream,&target,target_stream,cancel,&p,
+                || audio_sync::verify_speed(&settings.tools.ffmpeg,&reference,reference_stream,&target,target_stream,r,cancel,&p))
+        };
+        if let Some(r)=baseline.as_ref() {
+            if let Ok((Some(mut report),cached))=speed_with(r,50,25) {
+                report.cached=cached; progress(100,"Анализ завершён");
+                return Ok(AudioAnalysisResponse{report,method:"spectral",spectral_attempted:true,spectral_error:None});
+            }
+        }
+        let spectral_with = |guide, lengths, start:u8, span:u8| {
+            let spectral_progress=|percent:u8,stage:&str|progress(start+((percent as u16*span as u16)/100) as u8,stage);
+            SPECTRAL.analyze_guided(
+            &settings.tools.ffmpeg, &reference, reference_stream, &target, target_stream, guide, lengths,
+            cancel, &spectral_progress, || audio_sync::spectral::run_guided(&settings.tools.ffmpeg, &reference, reference_stream,
+                &target, target_stream, guide, lengths, cancel, &spectral_progress))};
+        let guide = baseline.as_ref().map(audio_sync::spectral::guide).unwrap_or(0);
+        let lengths = baseline.as_ref().map(audio_sync::spectral::lengths);
+        let mut spectral = spectral_with(guide,lengths,if method=="auto"{75}else{0},if method=="auto"{25}else{50});
+        // Explicit spectral analysis first searches independently near zero.
+        // If inconclusive, discover a distributed coarse guide without lowering
+        // the spectral acceptance thresholds. Reuse an existing standard report.
+        if method=="spectral" && spectral.as_ref().is_ok_and(|(r,_)| !audio_sync::spectral::confirmed(r)) {
+            let standard = STANDARD.analyze(&settings.tools.ffmpeg,&reference,reference_stream,&target,target_stream,
+                cancel, |p,_|progress(50+p/4,"Поиск общего сдвига"), || audio_sync::run(&settings.tools.ffmpeg,&reference,reference_stream,&target,target_stream,cancel,|p,_|progress(50+p/4,"Поиск общего сдвига")));
+            if let Ok((r,_))=standard {
+                if let Ok((Some(mut report),cached))=speed_with(&r,75,25) {
+                    report.cached=cached; progress(100,"Анализ завершён");
+                    return Ok(AudioAnalysisResponse{report,method:"spectral",spectral_attempted:true,spectral_error:None});
+                }
+                let g=audio_sync::spectral::guide(&r);
+                if g!=0 {
+                    let guided=spectral_with(g,Some(audio_sync::spectral::lengths(&r)),75,25);
+                    if guided.as_ref().is_ok_and(|(r,_)|audio_sync::spectral::informative(r)){spectral=guided;}
+                }
+            }
+        }
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) { return Err("Отменено".into()); }
+        match spectral {
+            Ok((mut report, cached)) if baseline.is_none() || audio_sync::spectral::informative(&report) => {
+                report.cached = cached;
+                progress(100, "Анализ завершён");
+                Ok(AudioAnalysisResponse {report, method:"spectral", spectral_attempted:true, spectral_error:None})
+            }
+            Ok(_) => {
+                progress(100, "Спектральная проверка не подтвердила задержку");
+                Ok(AudioAnalysisResponse {report:baseline.ok_or("Нет результата анализа.")?, method:"standard", spectral_attempted:true, spectral_error:None})
+            }
+            Err(e) if baseline.is_some() && !cancel.load(std::sync::atomic::Ordering::Relaxed) => {
+                progress(100, "Спектральная проверка не подтвердила задержку");
+                Ok(AudioAnalysisResponse {report:baseline.ok_or("Нет результата анализа.")?, method:"standard", spectral_attempted:true, spectral_error:Some(e)})
+            }
+            Err(e) => Err(e),
+        }
     }).await.map_err(|e| e.to_string())?
 }
 
@@ -598,6 +697,7 @@ pub fn run() {
             open_tool_update,
             open_project_repository,
             dialog_start_directory,
+            is_existing_directory,
             scan_folders,
             run_tasks,
             cancel_tasks,

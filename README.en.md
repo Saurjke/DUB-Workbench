@@ -5,7 +5,7 @@
 <p align="center"><a href="README.md">Русский</a> · English</p>
 <p align="center"><b>Audio dubs, subtitles, chapters and MKV assembly — in one place.</b></p>
 <p align="center">
-  <a href="https://github.com/Saurjke/DUB-Workbench/releases"><img src="https://img.shields.io/badge/release-v0.3.64-51cbb1?style=flat-square" alt="Release v0.3.64"></a>
+  <img src="https://img.shields.io/badge/version-v0.3.75-51cbb1?style=flat-square" alt="Version v0.3.75">
   <img src="https://img.shields.io/badge/Windows-x64-68a9da?style=flat-square" alt="Windows x64">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-51cbb1?style=flat-square&logo=opensourceinitiative&logoColor=white" alt="License: MIT"></a>
   <img src="https://img.shields.io/badge/Rust-Tauri_2-f4c478?style=flat-square" alt="Rust and Tauri 2">
@@ -17,7 +17,7 @@ DUB Workbench is a desktop companion for building a personal media library from 
 
 It works with local files without uploading them to a server, using familiar tools: FFmpeg, eac3to, QAAC and MKVToolNix.
 
-> **v0.3.64 — first public source release.** [Download source code](https://github.com/Saurjke/DUB-Workbench/releases/tag/v0.3.64) · [Build instructions](#build-and-run). No prebuilt EXE is included.
+> **v0.3.75 (Update 3).** [Releases](https://github.com/Saurjke/DUB-Workbench/releases) · [Changelog](CHANGELOG.md)
 
 ## What you can do
 
@@ -43,7 +43,18 @@ Select the reference and alternate audio tracks. Audio Sync compares several poi
 
 ![Audio Sync results](docs/assets/audio-sync-detail.png)
 
-For a whole season, batch comparison matches episodes by number or filename. Check the pairs and adjust them before analysis. The local report cache restores prior results when files, streams and analysis parameters are unchanged.
+**Three analysis modes:** Standard compares energy patterns, Spectral uses frequency features, and Automatic rechecks uncertain results. Independent checks of shared audio and stereo differences help reject accidental matches. The chart shows measured corrections, the fitted model and local residuals; uncertain measurements remain marked separately.
+
+**Speed mismatch.** A consistent drift can point to a conversion such as 24 → 23.976 FPS. The reported delay is the correction *after* speed adjustment; it should not be applied to the unadjusted track.
+
+![Speed mismatch and recommended FPS conversion](docs/assets/audio-sync-speed.png)
+
+**Local editing differences.** A dominant offset and residual discrepancies can be inspected separately. A uniform correction is not safe for all edits; review uncertain or inconsistent results before batch application.
+
+![Local discrepancies and residual chart](docs/assets/audio-sync-edit-difference.png)
+
+
+For a whole season, batch comparison matches episodes by number or filename. Check the pairs and adjust them before analysis. The in-memory report cache restores prior results during the current session only when files, streams and analysis parameters are unchanged. Restarting the app always triggers a fresh analysis.
 
 ![Episode matching](docs/assets/audio-sync-batch-matching.png)
 
@@ -62,7 +73,7 @@ Green results indicate a confirmed constant shift; yellow results are preliminar
 
 Send delays directly from Audio Sync to the folder-creation list, Subtitle Sync or Chapter Sync. Folder creation deduplicates repeated offsets; subtitle and chapter correction retains episode-specific assignments.
 
-**Batch Delay.** Select a root directory containing subfolders named by offset. The app builds the queue and selects a compatible processing method. Supported formats can be shifted without re-encoding; frame-based accuracy depends on the format. Zero delay produces a copy.
+**Batch Delay.** Select a root directory containing subfolders named by offset. The app builds the queue and selects a compatible processing method. Supported formats can be shifted without re-encoding; frame-based accuracy depends on the format. Zero offsets are omitted when importing a folder-creation list; an explicitly queued zero-delay job copies the original.
 
 ![Batch Delay](docs/assets/batch-delay.png)
 
@@ -90,50 +101,21 @@ Muxing does not re-encode or remove the originals.
 
 ## Encoding and other operations
 
-### Audio encoding
-
-Choose a codec, encoder and output extension separately. Only compatible combinations are offered.
-
-| Codec | Encoder | Output |
-| --- | --- | --- |
-| LC-AAC | QAAC | M4A, AAC (ADTS), CAF |
-| LC-AAC | FFmpeg | M4A, AAC (ADTS) |
-| HE-AAC | QAAC | M4A, AAC (ADTS), CAF |
-| ALAC | QAAC | M4A, CAF |
-| AC3 | FFmpeg | AC3 |
-| Copy | MKVToolNix / FFmpeg | MKV, MKA / MP4, M4A, AAC (compatible streams) |
-
-![Audio encoding — codec, encoder and container](docs/assets/audio-encoding.png)
-
-Smart presets, manual bitrate and quality settings, sample rate and custom parameters depend on the selected encoder. Save and reuse custom presets and validate allowed arguments before running. Argument validation is not a test encode. M4A is recommended for ALAC: the tested FFmpeg build truncated the final samples when decoding CAF.
-
-<details>
-<summary>Custom presets</summary>
-
-![QAAC custom parameters](docs/assets/audio-encoding-custom.png)
-
-</details>
-
-### Video encoding
-
 Video encoding features FFmpeg presets, including NVIDIA NVENC, CPU (libx264/libx265) and Vulkan Video when supported by the hardware, driver and FFmpeg build. Test a custom preset on a short clip before committing to a lengthy job.
 
 ![Video encoding](docs/assets/video-encoding.png)
+
+**Audio FPS.** Choose the source and target FPS, output format and bitrate mode: match the original, automatic, or manual. Matching the original bitrate is the default where supported; it avoids unnecessary bitrate increases when the codec stays the same. Results use the `_fps` suffix and are written one directory above the source.
+
+![Audio FPS and bitrate settings](docs/assets/audio-fps.png)
+
 
 Audio tools support conversion, FPS adjustment, quality settings for QAAC, MP3 and OGG, and additional eac3to/FFmpeg options where supported. Download standalone BAT files for the relevant operations (18 consolidated scripts). They use Windows PowerShell and external tools, with interactive settings. All 44 originals are preserved in docs/original-bat. See [BAT audit](BAT-AUDIT-v0.3.54.md) for limitations.
 
 **MKV Merge:** refreshing the file list validates file changes and reuses identification within the session. Track rename and default flag operations edit source metadata through mkvpropedit by default, verified with mkvmerge. Uncheck direct editing for a safe copy.
 
 
-### Metadata and audio tracks
-
-Inspect track information before entering parameters. The track dialog displays mkvmerge IDs (starting at zero); required fields prevent execution when empty but do not hide files. Completed jobs are retained when parameters change within the queue.
-
-![Track renaming](docs/assets/metadata-rename.png)
-
-![Default flags](docs/assets/audio-default-flags.png)
-
-**Dolby Audio:** DialNorm metadata preservation, decode attenuation and DRC are independent settings. Disabling DialNorm preservation and decode attenuation prevents the corresponding correction but does not guarantee equal loudness across tracks. FFmpeg conversion requires its accompanying FFprobe. Stream copying does not modify metadata.
+**Dolby Audio:** DialNorm metadata preservation, decode attenuation and DRC are independent settings. For releases without DialNorm attenuation, disable metadata preservation and keep decode DialNorm and DRC off. FFmpeg conversion requires its accompanying FFprobe. Stream copying does not modify metadata.
 
 
 ## Getting started
@@ -151,7 +133,7 @@ The setup wizard helps you locate external tools and choose interface and audio 
 
 </details>
 
-Choose Russian or English, light or dark appearance, custom accent colors, smooth transitions, notifications and diagnostic logs. Preferences, window size and last-used folders for individual workflows persist between sessions.
+Choose Russian or English, light or dark appearance, custom accent colors, notifications and diagnostic logs. Preferences, window size and last-used folders for individual workflows persist between sessions.
 
 ![Light appearance](docs/assets/settings-light.png)
 
@@ -188,7 +170,7 @@ Read the full [CHANGELOG.md](CHANGELOG.md) and [Audio Sync notes](AUDIO-SYNC.md)
 
 The project is developed iteratively around real media-library workflows. Found a bug? Open an [issue](https://github.com/Saurjke/DUB-Workbench/issues) with the version, file format, steps to reproduce and the error message. Do not share personal data or media without authorization.
 
-Screenshots are captured from the v0.3.64 interface using fictional filenames and simulated results to demonstrate the workflows, not real analysis measurements.
+Screenshots show the v0.3.75 interface with fictional paths and simulated demonstration results, not real measurements.
 
 ## License and credits
 

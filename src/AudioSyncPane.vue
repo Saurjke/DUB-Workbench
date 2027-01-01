@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {notify,notifyCount,notifyFinished,prepareCompletionSound} from './notifications';
+import {notify,notifyCount,notifyFinished,prepareOperationSound} from './notifications';
 import {t as tr} from './i18n';
 
 import {computed, onBeforeUnmount, reactive, ref, watch} from 'vue';
@@ -16,7 +16,9 @@ import OperationHelp from './OperationHelp.vue';
 
 type Stream={index:number;label:string};
 type Input={path:string;stream:string;streams:Stream[];loading:boolean;error:string;revision:number;preferred:string;lastPath:string};
-import type {Report,SyncSettings} from './audioSyncTypes';
+import {type AnalysisMethod,type Report,type SyncSettings} from './audioSyncTypes';
+import AudioSyncMethod from './AudioSyncMethod.vue';
+const analysisMethod=ref<AnalysisMethod>('auto');
 import {subtitleDelay,type SubtitleTransfer} from './subtitleMatching';
 import AudioSyncResult from './AudioSyncResult.vue';
 const props=defineProps<{settings:SyncSettings;ready:boolean}>();
@@ -60,11 +62,11 @@ async function choose(key:keyof typeof inputs){
  if(typeof p==='string'&&!busy.value){inputs[key].lastPath=rememberSyncFolder('simple',key,p);inputs[key].path=p;}}
  catch(e){error.value=String(e);}
 }
-function setSources(paths:string[]){
- if(mode.value==='batch'){batchPane.value?.setSources(paths);return;}
+function setSources(paths:string[],side:SyncSide){
+ if(mode.value==='batch'){batchPane.value?.setSources(paths,side);return;}
  if(busy.value)return;
  if(paths.length===2){inputs.reference.path=paths[0]!;inputs.target.path=paths[1]!;}
- else if(paths.length===1){const key=inputs.reference.path?'target':'reference';inputs[key].path=paths[0]!;}
+ else if(paths.length===1){inputs[side].path=paths[0]!;}
  else{error.value='Перетащите один или два файла.';}
 }
 const canClear=computed(()=>!busy.value&&(!!inputs.reference.path||!!inputs.target.path||!!result.value||!!error.value));
@@ -74,8 +76,8 @@ function clearAll(){
 }
 async function analyze(){
  if(!canAnalyze.value)return;
- prepareCompletionSound();busy.value=true;emit('busy',true);stopping.value=false;notify('Анализ запущен','info');invalidate();percent.value=0;stage.value='Подготовка';
- const request={reference:inputs.reference.path.trim(),referenceStream:Number(inputs.reference.stream),target:inputs.target.path.trim(),targetStream:Number(inputs.target.stream),settings:props.settings};
+ prepareOperationSound(()=>busy.value&&!stopping.value&&!disposed);busy.value=true;emit('busy',true);stopping.value=false;notify('Анализ запущен','info');invalidate();percent.value=0;stage.value='Подготовка';
+ const request={reference:inputs.reference.path.trim(),referenceStream:Number(inputs.reference.stream),target:inputs.target.path.trim(),targetStream:Number(inputs.target.stream),settings:props.settings,method:analysisMethod.value};
  try{
   unlisten=await listen<{percent:number;stage:string}>('audio-sync-progress',e=>{if(busy.value&&!stopping.value&&!disposed){percent.value=e.payload.percent;stage.value=e.payload.stage;}});
   if(stopping.value||disposed){stage.value='Отменено';return;}
@@ -91,7 +93,7 @@ async function stop(){
  try{await invoke('cancel_tasks');if(busy.value)notify('Запрошена остановка','info');}catch(e){error.value=String(e);stopping.value=false;}
 }
 onBeforeUnmount(()=>{disposed=true;for(const t of Object.values(timers))clearTimeout(t);unlisten?.();});
-defineExpose({canAcceptDrop,setSources});
+defineExpose({canAcceptDrop,setSources,mode});
 </script>
 
 <template>
@@ -99,13 +101,13 @@ defineExpose({canAcceptDrop,setSources});
  <div class="sync-navigation"><div class="sync-mode-tabs" role="tablist" :aria-label="tr('Режим Audio Sync')"><button role="tab" :aria-selected="mode==='simple'" :class="mode==='simple'?'primary':'secondary'" :disabled="busy||batchBusy" @click="selectMode('simple')"><Activity :size="17"/> {{tr("Простое сравнение")}}</button><button role="tab" :aria-selected="mode==='batch'" :class="mode==='batch'?'primary':'secondary'" :disabled="busy||batchBusy" @click="selectMode('batch')"><ListMusic :size="17"/> {{tr("Пакетное сравнение")}}</button></div><div class="sync-segments" v-if="mode==='batch'" role="tablist" :aria-label="tr('Пакетное сравнение')"><button role="tab" :aria-selected="batchPane?.tab==='matching'" :disabled="batchBusy||!batchPane" @click="batchPane?.selectTab('matching')"><Link2 :size="17"/> {{tr("Сопоставление")}}</button><button role="tab" :aria-selected="batchPane?.tab==='verify'"  :disabled="batchBusy||!batchPane||batchPane.anyLoading" @click="batchPane?.selectTab('verify')"><ListChecks :size="17"/> {{tr("Проверка")}}</button></div></div>
  <div v-show="mode==='simple'" class="sync-tab-content">
  <section class="panel source sync-source">
-  <div class="sync-input-layout">
-   <div v-for="{key,label,placeholder} in items" :key="key" class="sync-input">
+  <div class="sync-input-layout sync-source-columns">
+   <div v-for="{key,label,placeholder} in items" :key="key" class="sync-input sync-source-field">
     <label :for="'sync-'+key">{{tr(label)}}</label>
     <div class="source-row">
      <input :id="'sync-'+key" v-model="inputs[key].path" :placeholder="tr(placeholder)" :disabled="busy" :data-tooltip="inputs[key].path" :data-tooltip-sections="inputs[key].path?JSON.stringify([{heading:tr(label),text:inputs[key].path}]):undefined"/>
-     <button class="secondary sync-square" :disabled="busy" :aria-label="tr('Выбрать '+label)" :data-tooltip="tr('Выбрать файл')" @click="choose(key)"><FileAudio :size="19"/></button>
-     <button class="secondary sync-square" :disabled="busy||!inputs[key].path" :aria-label="tr('Очистить '+label)" :data-tooltip="tr('Очистить')" @click="inputs[key].path=''"><X :size="18"/></button>
+     <button class="secondary icon-button" :disabled="busy" :aria-label="tr('Выбрать '+label)" :data-tooltip="tr('Выбрать файл')" @click="choose(key)"><FileAudio :size="19"/></button>
+     <button class="secondary icon-button" :disabled="busy||!inputs[key].path" :aria-label="tr('Очистить '+label)" :data-tooltip="tr('Очистить')" @click="inputs[key].path=''"><X :size="18"/></button>
     </div>
     <div v-if="inputs[key].loading" class="sync-meta muted"><LoaderCircle class="sync-spin" :size="15"/> {{tr("Чтение аудиодорожек…")}}</div>
     <div v-else-if="inputs[key].error" class="sync-meta sync-error" role="alert" :title="tr(inputs[key].error)"><AlertCircle :size="16"/> <span>{{tr(inputs[key].error)}}</span></div>
@@ -113,9 +115,9 @@ defineExpose({canAcceptDrop,setSources});
    </div>
 
   </div>
-  <div class="sync-actions">
-   <div class="form-informer form-informer-inline"><AudioLines :size="16"/> <span>{{tr("Анализ без изменения исходных файлов")}}</span></div>
-   <button v-if="busy" class="secondary" :disabled="stopping" @click="stop"><Square :size="16"/> {{tr(stopping?'Отмена…':'Отменить')}}</button>
+  <div class="sync-actions sync-main-actions sync-toolbar">
+   <AudioSyncMethod v-model="analysisMethod" :disabled="busy"/>
+   <button v-if="busy" class="secondary queue-stop" :disabled="stopping" @click="stop"><Square :size="16"/> {{tr(stopping?'Отмена…':'Отменить')}}</button>
    <button class="secondary icon-button" :aria-label="tr('Очистить всё')" :data-tooltip="tr('Очистить всё')" :disabled="!canClear" @click="clearAll"><Trash2 :size="17"/></button>
    <button class="sync-analyze queue-run" :class="[busy||canAnalyze?'primary':'secondary',{'sync-analyzing':busy}]" :data-processing="busy?'true':undefined" :disabled="!canAnalyze" @click="analyze"><component :is="busy?LoaderCircle:ChevronRight" :class="{'sync-spin':busy}" :size="18"/> {{tr(busy?'Анализ…':'Анализ')}}</button>
   </div>
@@ -129,10 +131,10 @@ defineExpose({canAcceptDrop,setSources});
  <AudioSyncBatch v-if="batchMounted" v-show="mode==='batch'" ref="batchPane" :settings="settings" :ready="ready" @busy="onBatchBusy" @transfer="emit('transfer',$event)" @subtitle="emit('subtitle',$event)" @chapter="emit('chapter',$event)"/>
 </template>
 <style scoped>
-.sync-source{gap:16px}.sync-input-layout{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:start}.sync-input{display:grid;gap:7px;min-width:0}.sync-square{width:42px;height:42px;min-width:42px;padding:0}.sync-input .source-row input{min-width:0;width:100%;height:42px}.sync-meta{min-width:0;display:flex;align-items:center;gap:7px;font-size:12px}.sync-meta svg{flex-shrink:0}.sync-error{color:var(--dub-c-e7a5c1)}.sync-error span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.sync-actions{display:flex;align-items:center;justify-content:flex-end;gap:10px}.sync-actions>.form-informer{flex:1;margin-right:auto}.sync-progress{display:grid;gap:8px}.sync-progress>div:first-child{display:flex;justify-content:space-between;font-size:12px;color:var(--muted)}.sync-progress-track{height:8px;border-radius:20px;background:var(--surface);overflow:hidden}.sync-progress-track span{display:block;height:100%;border-radius:20px;background:var(--accent);transition:width .5s ease}.sync-spin{animation:sync-spin .9s linear infinite}@keyframes sync-spin{to{transform:rotate(360deg)}}.sync-empty{min-height:180px;display:grid;justify-items:center;align-content:center;gap:9px;color:var(--muted);text-align:center}.sync-empty strong{color:var(--dub-c-e5e8ea)}.sync-empty span{font-size:13px}@media(max-width:1050px){.sync-input-layout{gap:7px}.sync-square{width:42px;min-width:42px}.sync-result-body{padding:16px}.sync-metrics{gap:8px}.sync-metrics>div{padding:10px}}@media(prefers-reduced-motion:reduce){.sync-spin{animation:none}.sync-progress-track span{transition:none}}
+.sync-meta{min-width:0;display:flex;align-items:center;gap:7px;font-size:12px}.sync-meta svg{flex-shrink:0}.sync-error{color:var(--dub-c-e7a5c1)}.sync-error span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.sync-actions{justify-content:flex-end}.sync-actions>:deep(.sync-method-inline){margin-right:auto}.sync-progress{display:grid;gap:8px}.sync-progress>div:first-child{display:flex;justify-content:space-between;font-size:12px;color:var(--muted)}.sync-progress-track{height:8px;border-radius:20px;background:var(--surface);overflow:hidden}.sync-progress-track span{display:block;height:100%;border-radius:20px;background:var(--accent);transition:width .5s ease}.sync-spin{animation:sync-spin .9s linear infinite}@keyframes sync-spin{to{transform:rotate(360deg)}}.sync-empty{min-height:180px;display:grid;justify-items:center;align-content:center;gap:9px;color:var(--muted);text-align:center}.sync-empty strong{color:var(--dub-c-e5e8ea)}.sync-empty span{font-size:13px}@media(max-width:1050px){.sync-result-body{padding:16px}.sync-metrics{gap:8px}.sync-metrics>div{padding:10px}}@media(prefers-reduced-motion:reduce){.sync-spin{animation:none}.sync-progress-track span{transition:none}}
 
 
-.sync-actions button{height:42px}
 .sync-input :deep(.select-trigger){height:42px;min-height:42px}
 .sync-analyze.sync-analyzing:disabled{opacity:1;background:var(--accent);cursor:wait;filter:none}
+@media(max-width:1050px){.sync-navigation{column-gap:8px}.sync-mode-tabs{gap:6px}.sync-mode-tabs button{padding-inline:10px}.sync-navigation .sync-segments button{padding-inline:8px}}
 </style>

@@ -14,9 +14,10 @@ init=init.replace("if(cmd==='mux_list') {", r"""
  if(cmd==='audio_sync_streams')return [{index:0,label:'#0 · FLAC · 2 ch'}];
  if(cmd==='audio_sync_analyze'){
   await new Promise(r=>setTimeout(r,140));
-  const num=Number((args.reference.match(/- (\d+)/)||[])[1]||1),d=[-994,-990,-569,-987,-996,-992][num-1]||-994,pre=num===3;
-  const points=Array.from({length:13},(_,i)=>({time_ms:73440+i*105680,delay_ms:d+[0,-2,1,0,2,-1,0][i%7],score:.78+(i%5)*.045,fine:i!==7,accepted:i!==7}));
-  return {status:pre?'uncertain':'constant',delay_ms:pre?null:d,provisional_delay_ms:pre?d:null,before_delay_ms:pre?null:d,tempo:pre?null:1,fps:null,linearity:null,score:.89,precision_ms:pre?null:5,spread_ms:5,reference_ms:1415000,target_ms:1417000,points};
+  const num=Number((args.reference.match(/- (\d+)/)||[])[1]||1),d=[-994,-3040,70,-987,-996,-992][num-1]||-994;
+  const drift=num===2,cut=num===3,pre=num===4;
+  const points=Array.from({length:13},(_,i)=>({time_ms:73440+i*105680,delay_ms:drift?Math.round(d+(73440+i*105680)/1000)+[0,-2,1,0,2,-1,0][i%7]:cut?(i<7?70:110):d+[0,-2,1,0,2,-1,0][i%7],score:.78+(i%5)*.045,fine:!cut,accepted:!pre||i!==7,outlier:pre&&i===7}));
+  return {method:cut||drift?'spectral':'standard',spectral_attempted:cut||drift,status:drift?'drift':cut?'variable':pre?'uncertain':'constant',delay_ms:cut||pre?null:d,provisional_delay_ms:pre?d:null,before_delay_ms:cut||pre?null:d,tempo:drift?1000/1001:cut||pre?null:1,fps:drift?'24 → 23.976':null,linearity:drift?.9998:null,score:.89,precision_ms:pre||cut?null:5,spread_ms:cut?40:5,reference_ms:1415000,target_ms:1417000,points};
  }
  if(cmd==='subtitle_sync_shift'||cmd==='chapter_sync_shift')return {output:args.path.replace(/\.(ass|xml)$/,'-new.$1'),events:20,clipped:0,removed:0};
  if(cmd==='mux_list') {""")
@@ -56,6 +57,17 @@ try:
   page.get_by_role("button",name="Анализ",exact=True).click()
   expect(page.locator(".sync-table-row")).to_have_count(13)
   shot("audio-sync-detail")
+  for episode,name in [(2,"audio-sync-speed"),(3,"audio-sync-edit-difference")]:
+   page.locator("#sync-reference").fill(f"D:/Original/Example Series - {episode:02}.flac")
+   page.locator("#sync-target").fill(f"D:/Dub Studio/Example Series - {episode:02}.flac")
+   page.locator(".sync-analyze").click()
+   expect(page.locator(".sync-table-row")).to_have_count(13)
+   expect(page.locator(".sync-hero")).to_be_visible()
+   page.locator(".sync-hero").scroll_into_view_if_needed()
+   shot(name,False)
+  page.locator("#sync-reference").fill("D:/Original/Example Series - 01.flac")
+  page.locator("#sync-target").fill("D:/Dub Studio/Example Series - 01.flac")
+
   page.get_by_role("tab",name="Пакетное сравнение").click()
   page.locator("#batch-sync-reference").fill("D:/orig")
   page.get_by_role("button",name="Загрузить — Оригиналы").click()
@@ -106,24 +118,11 @@ try:
   page.get_by_role("button",name="Сформировать очередь",exact=True).click()
   expect(page.locator(".mux-job-queue tbody tr")).to_have_count(6)
   shot("mkv-merge")
-  go("Кодирование аудио")
-  def select_audio(label,value):
-   page.get_by_role("combobox",name=label,exact=True).click()
-   page.get_by_role("option",name=value,exact=True).click()
-  select_audio("Формат кодирования","LC-AAC")
-  shot("audio-encoding")
-  select_audio("Режим кодирования","Пользовательские параметры")
-  page.get_by_role("textbox",name="Название пресета").fill("QAAC HQ")
-  page.get_by_role("textbox",name="Параметры кодировщика").fill("--tvbr 100 --quality 2")
-  shot("audio-encoding-custom")
-  go("Метаданные")
-  page.locator(".operation-tabs button").nth(1).click()
-  shot("metadata-rename")
-  go("Звуковые дорожки")
-  page.locator(".operation-tabs button").nth(1).click()
-  shot("audio-default-flags")
   go("Кодирование видео")
   shot("video-encoding")
+  go("FPS аудио")
+  shot("audio-fps")
+
   go("Пакетная задержка")
   page.locator("#root").fill("D:/Dub Studio")
   page.locator("#root").press("Enter")

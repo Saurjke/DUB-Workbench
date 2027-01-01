@@ -172,7 +172,9 @@ pub(crate) fn scan_with_mode(root: &Path, mode: &str) -> Result<Scan, String> {
                 continue;
             };
             let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-            if stem.is_empty() || stem.to_ascii_lowercase().ends_with("-new") {
+            // Only direct files in delay folders are inputs. A filename suffix
+            // is not evidence that a source has already been processed.
+            if stem.is_empty() {
                 continue;
             }
             let mut output_ext = ext;
@@ -287,7 +289,7 @@ mod tests {
         assert_eq!(n.tasks.iter().filter(|t|t.warning.is_none()).count(),1);
     }
     #[test]
-    fn collision_and_skip() {
+    fn conflicts_and_non_delay_folders() {
         let root = tempfile::tempdir().unwrap();
         for folder in ["+120", "-200", "invalid"] {
             fs::create_dir(root.path().join(folder)).unwrap();
@@ -295,9 +297,36 @@ mod tests {
         }
         fs::write(root.path().join("+120").join("old-new.ac3"), b"x").unwrap();
         let scan = scan(root.path()).unwrap();
-        assert_eq!(scan.tasks.len(), 2);
-        assert!(scan.tasks.iter().all(|t| t.warning.is_some()));
+        assert_eq!(scan.tasks.len(), 3);
+        assert_eq!(scan.tasks.iter().filter(|t|t.name=="track!.ac3"&&t.warning.is_some()).count(),2);
+        let source = scan.tasks.iter().find(|t|t.name=="old-new.ac3").unwrap();
+        assert!(source.warning.is_none());
+        assert_eq!(source.output,root.path().join("old-new-new.ac3"));
         assert_eq!(scan.warnings.len(), 1);
+    }
+    #[test]
+    fn suffixed_inputs_and_existing_root_results() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("+6");
+        fs::create_dir(&folder).unwrap();
+        for name in ["show.ac3","other-new.ac3","third-NEW.ac3","fourth-new-new.ac3"] {
+            fs::write(folder.join(name),b"source").unwrap();
+        }
+        // Ready files in the parent directory are not inputs.
+        fs::write(root.path().join("other-new-new.ac3"),b"existing result").unwrap();
+        fs::write(root.path().join("unrelated-new.ac3"),b"unrelated").unwrap();
+        let plan=scan_with_mode(root.path(),"lossless").unwrap();
+        assert_eq!(plan.tasks.len(),4);
+        for (name,output) in [("show.ac3","show-new.ac3"),("other-new.ac3","other-new-new.ac3"),("third-NEW.ac3","third-NEW-new.ac3"),("fourth-new-new.ac3","fourth-new-new-new.ac3")] {
+            let t=plan.tasks.iter().find(|t|t.name==name).unwrap();
+            assert_eq!(t.delay,6);
+            assert_eq!(t.input,folder.join(name));
+            assert_eq!(t.output,root.path().join(output));
+            assert_eq!(t.warning.is_some(),name=="other-new.ac3");
+        }
+        assert_eq!(fs::read(root.path().join("other-new-new.ac3")).unwrap(),b"existing result");
+        fs::write(folder.join("newly-added-new.ac3"),b"source").unwrap();
+        assert_eq!(scan_with_mode(root.path(),"lossless").unwrap().tasks.len(),5);
     }
 }
 

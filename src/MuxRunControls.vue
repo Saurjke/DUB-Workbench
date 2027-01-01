@@ -9,7 +9,7 @@ const label=computed(()=>props.stopping?'Остановка…':props.paused?'П
 <template>
  <div class="mux-run-controls">
   <button v-if="busy" class="secondary" :disabled="stopping||pausePending" :data-tooltip="tr(paused?'Продолжить':'Пауза после текущего файла')" @click="emit('pause')"><ChevronRight v-if="paused" :size="16"/><Pause v-else :size="16"/> {{tr(paused?'Продолжить':'Пауза')}}</button>
-  <button v-if="busy" class="secondary" :disabled="stopping" @click="emit('stop')"><Square :size="16"/> {{tr(stopping?'Остановка…':'Остановить')}}</button>
+  <button v-if="busy" class="secondary queue-stop" :disabled="stopping" @click="emit('stop')"><Square :size="16"/> {{tr(stopping?'Остановка…':'Остановить')}}</button>
   <span v-if="busy&&header" class="mux-control-divider" role="separator" aria-orientation="vertical"/>
   <slot/>
   <button class="mux-start queue-run" :class="busy||(!loading&&canStart)?'primary':'secondary'" :data-processing="busy?'true':undefined" :disabled="busy||loading||!canStart" @click="emit('start')"><LoaderCircle v-if="(busy&&(!paused||stopping))||loading" class="spinning" :size="16"/><Pause v-else-if="busy&&paused" :size="16"/><ChevronRight v-else :size="16"/> {{tr(label)}}</button>

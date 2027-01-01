@@ -6,7 +6,6 @@ import {ArrowLeft,ChevronRight,Check,CheckCircle2,AlertCircle,FolderOpen,Refresh
 import {t as tr} from './i18n';
 import {themes,type Appearance} from './themes';
 import type {Locale} from './i18n';
-import type {MotionMode} from './tabMotion';
 import AppSelect from './AppSelect.vue';
 import SetupFinish from './SetupFinish.vue';
 import {toolNames,cloneSetup,checkMatches,type SetupDraft,type ToolName} from './setupState';
@@ -113,7 +112,6 @@ onBeforeUnmount(()=>{active=false;dialog.value?.close();});
        <p>{{tr('Выберите удобный внешний вид и основные параметры интерфейса.')}}</p>
        <div class="setup-settings-grid">
         <AppSelect label="Язык интерфейса" :model-value="draft.locale" :options="[{value:'ru',label:'Русский'},{value:'en',label:'English'}]" @update:model-value="draft.locale=$event as Locale"/>
-        <AppSelect label="Плавные переходы" :model-value="draft.motion" :options="[{value:'on',label:'Включены'},{value:'system',label:'Как в системе'},{value:'off',label:'Выключены'}]" @update:model-value="draft.motion=$event as MotionMode"/>
        </div>
        <div class="setup-field"><span>{{tr('Внешний вид')}}</span><div class="setup-appearance">
         <button type="button" v-for="mode in (['dark','light'] as const)" :key="mode" class="setup-theme-preview" :class="[mode,{selected:draft.appearance===mode}]" :aria-pressed="draft.appearance===mode" @click="appearance(mode)"><span class="setup-theme-window" :style="{'--preview-accent':mode==='dark'?selectedTheme.color:selectedTheme.light}"><i/><b/><em/><em/></span><span><Moon v-if="mode==='dark'" :size="16"/><Sun v-else :size="16"/>{{tr(mode==='dark'?'Тёмная':'Светлая')}}<Check :class="{'setup-theme-check-hidden':draft.appearance!==mode}" :size="16"/></span></button>

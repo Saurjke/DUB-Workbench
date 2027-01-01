@@ -133,7 +133,7 @@ fn inspect_uncached(s: &str, settings: &Settings) -> Result<Info,String> {
     if !result.status.success() {
         return Err(format!(
             "mkvmerge -J: {}",
-            String::from_utf8_lossy(&result.stderr)
+            crate::tool_output::decode(&result.stderr)
         ));
     }
     let json: serde_json::Value =

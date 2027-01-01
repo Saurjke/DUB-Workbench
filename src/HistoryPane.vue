@@ -9,7 +9,7 @@ const props=defineProps<{current:string}>();
 type Entry={version:string;title:string;items:{kind:string;text:string}[]};
 function classify(line:string){
  const marker=line.match(/^\[([^\]]+)\]\s*/);
- const kinds:Record<string,string>={'Новое':'Новое','Исправление':'Исправление','Исправлено':'Исправление','Улучшение':'Улучшение','Улучшено':'Улучшение','Проверка':'Проверка','Изменение':'Изменение'};
+ const kinds:Record<string,string>={'Новое':'Новое','Исправление':'Исправление','Исправлено':'Исправление','Улучшение':'Улучшение','Улучшено':'Улучшение','Проверка':'Проверка','Проверки':'Проверка','Важно':'Изменение','Документация':'Изменение','Интерфейс':'Улучшение','Производительность':'Улучшение','Изменение':'Изменение'};
  if(marker&&Object.hasOwn(kinds,marker[1]))return {kind:kinds[marker[1]],text:line.slice(marker[0].length)};
  const kind=/^(исправ|убран|устран|возвращ)/i.test(line)?'Исправление':/^(новый|новая|новое|добавлен)/i.test(line)?'Новое':/^(провер|тест)/i.test(line)?'Проверка':/^(улучш|оптимиз|обновл)/i.test(line)?'Улучшение':'Изменение';
  return {kind,text:line};
