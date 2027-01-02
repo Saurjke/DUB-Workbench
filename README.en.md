@@ -53,6 +53,10 @@ Select the reference and alternate audio tracks. Audio Sync compares several poi
 
 ![Local discrepancies and residual chart](docs/assets/audio-sync-edit-difference.png)
 
+**Extended content analysis (development preview).** The content map and local delay chart help locate different intros, suspected cuts and additions before manual editing in Audacity. [Illustrated guide](docs/AUDIO-CONTENT.en.md).
+
+![Illustrative local delay chart](docs/assets/audio-content-delay-en.svg)
+
 
 For a whole season, batch comparison matches episodes by number or filename. Check the pairs and adjust them before analysis. The in-memory report cache restores prior results during the current session only when files, streams and analysis parameters are unchanged. Restarting the app always triggers a fresh analysis.
 
