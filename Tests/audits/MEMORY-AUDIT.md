@@ -19,7 +19,7 @@ DOM-узлы после 10 повторов: 3351 → 3344. Число JS-обр
 - Rust-потоки журналов читают ограниченные буферы, а не весь медиаконтент целиком.
 
 ## Воспроизведение
-`npm run build`, затем `CHROMIUM_PATH=/path/to/chromium python scripts/test-memory.py`. Для UI: `python scripts/test-ui.py`, `python scripts/test-v036.py`.
+`npm run build`, затем `CHROMIUM_PATH=/path/to/chromium python Tests/test-memory.py`. Для UI: `python Tests/test-ui.py`, `python Tests/test-v036.py`.
 
 Точный расход памяти приложения Windows с WebView2 и дочерними eac3to/FFmpeg/QAAC необходимо измерить в Windows в простое и под нагрузкой. Rust/Cargo и эти Windows-программы в текущей среде недоступны.
 

@@ -1,6 +1,6 @@
 """Capture documentation screenshots of the production UI with synthetic demo data."""
 from pathlib import Path
-exec(Path(__file__).with_name('test-ui.py').read_text(encoding='utf-8').split('server=subprocess.Popen',1)[0])
+exec((Path(__file__).resolve().parents[1] / 'Tests' / 'test-ui.py').read_text(encoding='utf-8').split('server=subprocess.Popen',1)[0])
 init=init.replace("if(cmd==='mux_list') {", r"""
  if(cmd==='mux_list'&&args.kind==='sync'){
   const isOriginal=args.path.includes('orig');

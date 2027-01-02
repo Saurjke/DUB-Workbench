@@ -32,7 +32,7 @@
 
 4. **Регулярные выражения и предел задержки** — `model.rs:82`, `operations.rs:123`. Правило: BeautifulRust §6/§12, именованные константы и повторное использование. `LazyLock<Regex>` компилирует постоянное выражение один раз; общий `MAX_DELAY_MS` исключает расхождение лимитов. Математика отрицательного delay теперь целочисленная (секунды и три десятичных знака); CLI-строка для допустимого диапазона та же.
 5. **Границы модулей и ownership** — `lib.rs`, `model.rs:36`, `operations.rs:450`. Правило: C-STRUCT-PRIVATE и BeautifulRust §3/§4. IPC-обработчики сосредоточены в lib.rs; ядро не импортирует Tauri; вычисление доступности утилит берёт Settings по ссылке без клонирования; Engine — Copy, Log клонирует Arc явно, приватные типы ограничены crate.
-6. **Проверяемость CLI и форматирование** — `operations.rs:565`, `checks/core/core.rs`. Правило: BeautifulRust §11; Google Rust Style Guide. Сборщик NVENC-аргументов выделен из длинной функции; тесты сравнивают полный набор аргументов каждого из четырёх пресетов. Все Rust-файлы отформатированы rustfmt. Добавлены адаптированные lint-настройки BeautifulRust без новых runtime-зависимостей.
+6. **Проверяемость CLI и форматирование** — `operations.rs:565`, `Tests/core/core.rs`. Правило: BeautifulRust §11; Google Rust Style Guide. Сборщик NVENC-аргументов выделен из длинной функции; тесты сравнивают полный набор аргументов каждого из четырёх пресетов. Все Rust-файлы отформатированы rustfmt. Добавлены адаптированные lint-настройки BeautifulRust без новых runtime-зависимостей.
    ```rust
    nvenc_args(&mut c, r);
    ```
@@ -59,8 +59,8 @@ Rust 1.101.0, Linux, target Windows GNU x64 с настоящим MinGW windres.
 |---|---|
 | rustfmt --check, основная программа и проверки ядра | успешно |
 | cargo clippy --locked --all-targets --all-features -- -D warnings (Windows GNU target) | успешно, включая Tauri, Windows-ветки и тестовый код |
-| cargo clippy для checks/core с -D warnings | успешно |
-| cargo test для checks/core | 15 успешно, 3 ignored; один из ignored пройден отдельно с реальным FFmpeg |
+| cargo clippy для Tests/core с -D warnings | успешно |
+| cargo test для Tests/core | 15 успешно, 3 ignored; один из ignored пройден отдельно с реальным FFmpeg |
 | FFmpeg delay smoke (+200 ms, -100 ms) | успешно (1,2 с и 0,9 с, допуск кодека) |
 | cargo doc --no-deps для Windows GNU | успешно |
 | pedantic (дополнительный аудит) | предупреждения о длине функций и входных Tauri DTO оставлены намеренно |
@@ -71,4 +71,4 @@ Rust 1.101.0, Linux, target Windows GNU x64 с настоящим MinGW windres.
 
 ## Линты
 
-Использована прикладная часть BeautifulRust (unwrap_used, clone_on_ref_ptr, redundant_clone, unsafe_op_in_unsafe_fn, cast_possible_truncation, cast_sign_loss и др.). Настройки в Cargo.toml и clippy.toml. Полный pedantic запущен как дополнительный аудит, а не как жёсткий gate. Лицензия BeautifulRust: THIRD-PARTY-BeautifulRust-LICENSE.txt.
+Использована прикладная часть BeautifulRust (unwrap_used, clone_on_ref_ptr, redundant_clone, unsafe_op_in_unsafe_fn, cast_possible_truncation, cast_sign_loss и др.). Настройки в Cargo.toml и clippy.toml. Полный pedantic запущен как дополнительный аудит, а не как жёсткий gate. Лицензия BeautifulRust: [THIRD-PARTY-BeautifulRust-LICENSE.txt](../../docs/licenses/THIRD-PARTY-BeautifulRust-LICENSE.txt).

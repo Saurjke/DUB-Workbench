@@ -110,7 +110,7 @@ Video encoding features FFmpeg presets, including NVIDIA NVENC, CPU (libx264/lib
 ![Audio FPS and bitrate settings](docs/assets/audio-fps.png)
 
 
-Audio tools support conversion, FPS adjustment, quality settings for QAAC, MP3 and OGG, and additional eac3to/FFmpeg options where supported. Download standalone BAT files for the relevant operations (18 consolidated scripts). They use Windows PowerShell and external tools, with interactive settings. All 44 originals are preserved in docs/original-bat. See [BAT audit](BAT-AUDIT-v0.3.54.md) for limitations.
+Audio tools support conversion, FPS adjustment, quality settings for QAAC, MP3 and OGG, and additional eac3to/FFmpeg options where supported. Download standalone BAT files for the relevant operations (18 consolidated scripts). They use Windows PowerShell and external tools, with interactive settings. All 44 originals are preserved in docs/original-bat. See [BAT audit](Tests/audits/BAT-AUDIT-v0.3.54.md) for limitations.
 
 **MKV Merge:** refreshing the file list validates file changes and reuses identification within the session. Track rename and default flag operations edit source metadata through mkvpropedit by default, verified with mkvmerge. Uncheck direct editing for a safe copy.
 
@@ -166,7 +166,7 @@ Install these tools separately; they are not bundled in the executable. eac3to 4
 
 ## History and feedback
 
-Read the full [CHANGELOG.md](CHANGELOG.md) and [Audio Sync notes](AUDIO-SYNC.md). The in-app release history is accessible from the version number in the sidebar.
+Read the full [CHANGELOG.md](CHANGELOG.md) and [Audio Sync notes](docs/AUDIO-SYNC.md). The in-app release history is accessible from the version number in the sidebar.
 
 The project is developed iteratively around real media-library workflows. Found a bug? Open an [issue](https://github.com/Saurjke/DUB-Workbench/issues) with the version, file format, steps to reproduce and the error message. Do not share personal data or media without authorization.
 
@@ -175,3 +175,5 @@ Screenshots show the v0.3.75 interface with fictional paths and simulated demons
 ## License and credits
 
 DUB Workbench uses Rust, Tauri 2, Vue 3 and TypeScript and is available under the [MIT License](LICENSE). The project has studied approaches from [MKV Muxing Batch GUI](https://github.com/yaser01/mkv-muxing-batch-gui) and recommendations from [BeautifulRust](https://github.com/morganlinton/BeautifulRust). Third-party notices are retained; external utilities have their own licensing terms.
+
+[Tests and audits](Tests/) · [Third-party licenses](docs/licenses/)

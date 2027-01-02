@@ -2,7 +2,7 @@
 
 Исследован именно форк [Pheromir/mkv-muxing-batch-gui](https://github.com/Pheromir/mkv-muxing-batch-gui), дерево main SHA 540935d81ae2c7f24284f342740f3a7ae2f1c7c5.
 Исходный проект — [yaser01/mkv-muxing-batch-gui](https://github.com/yaser01/mkv-muxing-batch-gui).
-Форк распространяется по GNU GPL v2; его текст лицензии приложен как THIRD-PARTY-MKV-Muxing-Batch-GUI-LICENSE.txt. Реализация DUB написана самостоятельно на Rust и Vue, без встраивания Python или PySide, без копирования исходных виджетов. Изучены README и ключевые модули TabsManager, VideoSelection, AudioSelection, SubtitleSelection, MuxSetting, GlobalSetting, Options и GetJsonForMkvmergeJob. Локальная Windows-копия приложения не была доступна в облачном Linux-окружении.
+Форк распространяется по GNU GPL v2; его текст лицензии приложен как [THIRD-PARTY-MKV-Muxing-Batch-GUI-LICENSE.txt](../../docs/licenses/THIRD-PARTY-MKV-Muxing-Batch-GUI-LICENSE.txt). Реализация DUB написана самостоятельно на Rust и Vue, без встраивания Python или PySide, без копирования исходных виджетов. Изучены README и ключевые модули TabsManager, VideoSelection, AudioSelection, SubtitleSelection, MuxSetting, GlobalSetting, Options и GetJsonForMkvmergeJob. Локальная Windows-копия приложения не была доступна в облачном Linux-окружении.
 
 | Возможность форка | Реализация DUB |
 |---|---|

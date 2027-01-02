@@ -3,5 +3,5 @@ dist/
 src-tauri/target/
 *.log
 
-checks/core/target/
+Tests/core/target/
 release-v*/
